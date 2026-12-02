@@ -376,10 +376,18 @@ class Session:
             if self.error_cfg.is_silent_where(where):
                 return
             if where not in self.plant.lights:
+                log.info("💡 Luce WHERE=%d sconosciuta → NACK", where)
                 self._send(NACK)
                 return
             light = self.plant.lights[where]
+            old_state = light.state
             light.state = what
+            if what == 0:
+                log.info("💡 %s (WHERE=%d) spenta", light.name, where)
+            elif what == 1:
+                log.info("💡 %s (WHERE=%d) accesa", light.name, where)
+            else:
+                log.info("💡 %s (WHERE=%d) dimmer → livello %d/10", light.name, where, what)
             self._send(ACK)
             await self._broadcast_event(1, what, where)
             return
@@ -391,9 +399,12 @@ class Session:
             if self.error_cfg.is_silent_where(where):
                 return
             if where not in self.plant.lights:
+                log.info("💡 Stato luce WHERE=%d richiesto → sconosciuta, NACK", where)
                 self._send(NACK)
                 return
             light = self.plant.lights[where]
+            stato = "spenta" if light.state == 0 else (f"livello {light.state}/10" if light.state > 1 else "accesa")
+            log.info("💡 Stato %s (WHERE=%d): %s", light.name, where, stato)
             self._send(f"*1*{light.state}*{where}##")
             self._send(ACK)
             return
@@ -406,9 +417,13 @@ class Session:
             if self.error_cfg.is_silent_where(where):
                 return
             if where not in self.plant.automations:
+                log.info("🪟 Automazione WHERE=%d sconosciuta → NACK", where)
                 self._send(NACK)
                 return
-            self.plant.automations[where].state = what
+            auto = self.plant.automations[where]
+            auto.state = what
+            azione = {0: "stop", 1: "su ↑", 2: "giù ↓"}.get(what, f"WHAT={what}")
+            log.info("🪟 %s (WHERE=%d) → %s", auto.name, where, azione)
             self._send(ACK)
             await self._broadcast_event(2, what, where)
             return
@@ -420,9 +435,12 @@ class Session:
             if self.error_cfg.is_silent_where(where):
                 return
             if where not in self.plant.automations:
+                log.info("🪟 Stato automazione WHERE=%d richiesto → sconosciuta, NACK", where)
                 self._send(NACK)
                 return
             auto = self.plant.automations[where]
+            stato = {0: "ferma", 1: "in salita", 2: "in discesa"}.get(auto.state, f"stato={auto.state}")
+            log.info("🪟 Stato %s (WHERE=%d): %s", auto.name, where, stato)
             self._send(f"*2*{auto.state}*{where}##")
             self._send(ACK)
             return
@@ -436,9 +454,13 @@ class Session:
                 return
             thermo = self.plant.thermos.get(where)
             if thermo is None:
+                log.info("🌡  Zona WHERE=%d sconosciuta → NACK", where)
                 self._send(NACK)
                 return
             thermo.mode = what
+            modalita = {THERMO_MANUAL: "manuale", THERMO_AUTO: "automatica",
+                        THERMO_OFF: "spenta", THERMO_ANTIFROST: "antigelo"}.get(what, f"modo={what}")
+            log.info("🌡  %s (WHERE=%d) → modalità %s", thermo.name, where, modalita)
             self._send(ACK)
             await self._broadcast_event(4, what, where)
             return
@@ -451,10 +473,13 @@ class Session:
                 return
             thermo = self.plant.thermos.get(where)
             if thermo is None:
+                log.info("🌡  Setpoint WHERE=%d richiesto → zona sconosciuta, NACK", where)
                 self._send(NACK)
                 return
             temp = decode_temp(temp_s)
             if temp is not None:
+                log.info("🌡  %s (WHERE=%d) setpoint %.1f°C → %.1f°C",
+                         thermo.name, where, thermo.setpoint, temp)
                 thermo.setpoint = temp
                 thermo.function = mode
             self._send(ACK)
@@ -474,11 +499,17 @@ class Session:
                 # Prova come sonda
                 probe = self.plant.probes.get(where)
                 if probe is None:
+                    log.info("🌡  Stato completo WHERE=%d richiesto → sconosciuto, NACK", where)
                     self._send(NACK)
                     return
+                log.info("🌡  Stato sonda %s (WHERE=%d): %.1f°C", probe.name, where, probe.temp)
                 self._send(f"*#4*{where}*0*{encode_temp(probe.temp)}##")
                 self._send(ACK)
                 return
+            modalita = {THERMO_MANUAL: "manuale", THERMO_AUTO: "automatica",
+                        THERMO_OFF: "spenta", THERMO_ANTIFROST: "antigelo"}.get(thermo.mode, f"modo={thermo.mode}")
+            log.info("🌡  Stato completo %s (WHERE=%d): %.1f°C misurata, setpoint %.1f°C, %s",
+                     thermo.name, where, thermo.measured_temp, thermo.setpoint, modalita)
             self._send_thermo_full_status(thermo)
             return
 
@@ -491,12 +522,15 @@ class Session:
             thermo = self.plant.thermos.get(where)
             probe  = self.plant.probes.get(where)
             if thermo is not None:
+                log.info("🌡  Temperatura %s (WHERE=%d): %.1f°C", thermo.name, where, thermo.measured_temp)
                 self._send(f"*#4*{where}*0*{encode_temp(thermo.measured_temp)}##")
                 self._send(ACK)
             elif probe is not None:
+                log.info("🌡  Temperatura sonda %s (WHERE=%d): %.1f°C", probe.name, where, probe.temp)
                 self._send(f"*#4*{where}*0*{encode_temp(probe.temp)}##")
                 self._send(ACK)
             else:
+                log.info("🌡  Temperatura WHERE=%d richiesta → sconosciuto, NACK", where)
                 self._send(NACK)
             return
 
@@ -508,8 +542,10 @@ class Session:
                 return
             thermo = self.plant.thermos.get(where)
             if thermo is None:
+                log.info("🌡  Setpoint WHERE=%d richiesto → zona sconosciuta, NACK", where)
                 self._send(NACK)
                 return
+            log.info("🌡  Setpoint %s (WHERE=%d): %.1f°C", thermo.name, where, thermo.setpoint)
             self._send(f"*#4*{where}*14*{encode_temp(thermo.setpoint)}*{thermo.function}##")
             self._send(ACK)
             return
