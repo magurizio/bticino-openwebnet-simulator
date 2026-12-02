@@ -1,0 +1,143 @@
+name: large
+description: "Impianto grande: 80 luci, 20 tapparelle, 15 zone, 8 sonde"
+
+lights:
+  # Piano terra (area 1)
+  - { where: 11, name: "Ingresso",             dimmable: false, state: 0 }
+  - { where: 12, name: "Corridoio PT",         dimmable: false, state: 1 }
+  - { where: 13, name: "Soggiorno A",          dimmable: true,  state: 8 }
+  - { where: 14, name: "Soggiorno B",          dimmable: true,  state: 8 }
+  - { where: 15, name: "Sala pranzo",          dimmable: true,  state: 6 }
+  - { where: 16, name: "Cucina principale",    dimmable: false, state: 1 }
+  - { where: 17, name: "Cucina servizio",      dimmable: false, state: 0 }
+  - { where: 18, name: "Lavanderia",           dimmable: false, state: 0 }
+  - { where: 19, name: "Dispensa",             dimmable: false, state: 0 }
+  # Piano terra area 2
+  - { where: 21, name: "Studio",               dimmable: true,  state: 5 }
+  - { where: 22, name: "Biblioteca",           dimmable: true,  state: 0 }
+  - { where: 23, name: "Sala giochi",          dimmable: false, state: 1 }
+  - { where: 24, name: "Bagno PT A",           dimmable: false, state: 0 }
+  - { where: 25, name: "Bagno PT B",           dimmable: false, state: 0 }
+  - { where: 26, name: "Ripostiglio PT",       dimmable: false, state: 0 }
+  - { where: 27, name: "Garage A",             dimmable: false, state: 0 }
+  - { where: 28, name: "Garage B",             dimmable: false, state: 0 }
+  - { where: 29, name: "Cantina",              dimmable: false, state: 0 }
+  # Piano primo (area 3)
+  - { where: 31, name: "Corridoio P1",         dimmable: false, state: 0 }
+  - { where: 32, name: "Camera suite",         dimmable: true,  state: 4 }
+  - { where: 33, name: "Camera suite bagno",   dimmable: false, state: 0 }
+  - { where: 34, name: "Camera 2",             dimmable: true,  state: 0 }
+  - { where: 35, name: "Camera 3",             dimmable: false, state: 1 }
+  - { where: 36, name: "Camera 4",             dimmable: false, state: 0 }
+  - { where: 37, name: "Bagno P1 A",           dimmable: false, state: 0 }
+  - { where: 38, name: "Bagno P1 B",           dimmable: false, state: 0 }
+  - { where: 39, name: "Cabina armadio",       dimmable: true,  state: 0 }
+  # Piano primo area 4
+  - { where: 41, name: "Camera 5",             dimmable: false, state: 0 }
+  - { where: 42, name: "Camera 6",             dimmable: false, state: 0 }
+  - { where: 43, name: "Bagno P1 C",           dimmable: false, state: 0 }
+  - { where: 44, name: "Sala relax",           dimmable: true,  state: 0 }
+  - { where: 45, name: "Palestra",             dimmable: false, state: 0 }
+  - { where: 46, name: "Sauna",                dimmable: false, state: 0 }
+  - { where: 47, name: "Sala hobby",           dimmable: false, state: 0 }
+  - { where: 48, name: "Terrazza P1",          dimmable: false, state: 0 }
+  - { where: 49, name: "Veranda",              dimmable: false, state: 0 }
+  # Piano secondo (area 5)
+  - { where: 51, name: "Soffitta A",           dimmable: false, state: 0 }
+  - { where: 52, name: "Soffitta B",           dimmable: false, state: 0 }
+  - { where: 53, name: "Locale tecnico",       dimmable: false, state: 0 }
+  - { where: 54, name: "Server room",          dimmable: false, state: 1 }
+  - { where: 55, name: "Locale tecnico B",     dimmable: false, state: 0 }
+  - { where: 56, name: "Magazzino soffitta",   dimmable: false, state: 0 }
+  # Esterno (area 6)
+  - { where: 61, name: "Vialetto ingresso",    dimmable: false, state: 0 }
+  - { where: 62, name: "Giardino fronte A",    dimmable: false, state: 0 }
+  - { where: 63, name: "Giardino fronte B",    dimmable: false, state: 0 }
+  - { where: 64, name: "Giardino retro A",     dimmable: false, state: 0 }
+  - { where: 65, name: "Giardino retro B",     dimmable: false, state: 0 }
+  - { where: 66, name: "Piscina bordo",        dimmable: true,  state: 0 }
+  - { where: 67, name: "Piscina subacquea",    dimmable: true,  state: 0 }
+  - { where: 68, name: "Pergola A",            dimmable: false, state: 0 }
+  - { where: 69, name: "Pergola B",            dimmable: false, state: 0 }
+  # Esterno area 7
+  - { where: 71, name: "Portone carrabile",    dimmable: false, state: 0 }
+  - { where: 72, name: "Cancello pedonale",    dimmable: false, state: 0 }
+  - { where: 73, name: "Campo tennis",         dimmable: false, state: 0 }
+  - { where: 74, name: "Area barbecue",        dimmable: false, state: 0 }
+  - { where: 75, name: "Dépendance ingresso",  dimmable: false, state: 0 }
+  - { where: 76, name: "Dépendance soggiorno", dimmable: false, state: 0 }
+  - { where: 77, name: "Dépendance camera",    dimmable: false, state: 0 }
+  - { where: 78, name: "Dépendance bagno",     dimmable: false, state: 0 }
+  - { where: 79, name: "Dépendance cucina",    dimmable: false, state: 0 }
+  # Scala e comune (area 8)
+  - { where: 81, name: "Scala A",              dimmable: false, state: 0 }
+  - { where: 82, name: "Scala B",              dimmable: false, state: 0 }
+  - { where: 83, name: "Pianerottolo PT",      dimmable: false, state: 0 }
+  - { where: 84, name: "Pianerottolo P1",      dimmable: false, state: 0 }
+  - { where: 85, name: "Pianerottolo P2",      dimmable: false, state: 0 }
+  - { where: 86, name: "Locale contatori",     dimmable: false, state: 0 }
+  - { where: 87, name: "Locale pompe",         dimmable: false, state: 0 }
+  - { where: 88, name: "Locale riscaldamento", dimmable: false, state: 0 }
+  - { where: 89, name: "Locale UPS",           dimmable: false, state: 0 }
+  # Extra area 9
+  - { where: 91, name: "Cinema",               dimmable: true,  state: 2 }
+  - { where: 92, name: "Cinema schermo",       dimmable: true,  state: 0 }
+  - { where: 93, name: "Sala conferenze",      dimmable: true,  state: 0 }
+  - { where: 94, name: "Reception",            dimmable: false, state: 1 }
+  - { where: 95, name: "Archivio",             dimmable: false, state: 0 }
+  - { where: 96, name: "Magazzino A",          dimmable: false, state: 0 }
+  - { where: 97, name: "Magazzino B",          dimmable: false, state: 0 }
+  - { where: 98, name: "Magazzino C",          dimmable: false, state: 0 }
+  - { where: 99, name: "Locale sicurezza",     dimmable: false, state: 0 }
+  # Extra
+  - { where: 100, name: "Luce extra 100",      dimmable: false, state: 0 }
+  - { where: 101, name: "Luce extra 101",      dimmable: false, state: 0 }
+
+automations:
+  - { where: 151, name: "Tapparella soggiorno A sx",  type: shutter, state: 0 }
+  - { where: 152, name: "Tapparella soggiorno A dx",  type: shutter, state: 0 }
+  - { where: 153, name: "Tapparella soggiorno B sx",  type: shutter, state: 0 }
+  - { where: 154, name: "Tapparella soggiorno B dx",  type: shutter, state: 0 }
+  - { where: 155, name: "Tapparella studio",          type: shutter, state: 0 }
+  - { where: 156, name: "Tapparella biblioteca",      type: shutter, state: 0 }
+  - { where: 157, name: "Tapparella camera suite sx", type: shutter, state: 0 }
+  - { where: 158, name: "Tapparella camera suite dx", type: shutter, state: 0 }
+  - { where: 159, name: "Tapparella camera 2",        type: shutter, state: 0 }
+  - { where: 160, name: "Tapparella camera 3",        type: shutter, state: 0 }
+  - { where: 161, name: "Tapparella sala relax",      type: shutter, state: 0 }
+  - { where: 162, name: "Tenda pergola A",            type: awning,  state: 0 }
+  - { where: 163, name: "Tenda pergola B",            type: awning,  state: 0 }
+  - { where: 164, name: "Velux soffitta A",           type: velux,   state: 0 }
+  - { where: 165, name: "Velux soffitta B",           type: velux,   state: 0 }
+  - { where: 166, name: "Cancello pedonale",          type: gate,    state: 0 }
+  - { where: 167, name: "Portone carrabile A",        type: garage,  state: 0 }
+  - { where: 168, name: "Portone carrabile B",        type: garage,  state: 0 }
+  - { where: 169, name: "Tenda cinema",               type: curtain, state: 0 }
+  - { where: 170, name: "Schermo proiezione",         type: screen,  state: 0 }
+
+thermos:
+  - { where: 1,  name: "Zona giorno PT",        setpoint: 21.0, mode: 311, function: 1, measured_temp: 20.7 }
+  - { where: 2,  name: "Zona notte P1 A",       setpoint: 19.5, mode: 311, function: 1, measured_temp: 19.1 }
+  - { where: 3,  name: "Zona notte P1 B",       setpoint: 19.0, mode: 311, function: 1, measured_temp: 18.6 }
+  - { where: 4,  name: "Zona bagni PT",         setpoint: 22.0, mode: 311, function: 1, measured_temp: 21.5 }
+  - { where: 5,  name: "Zona bagni P1",         setpoint: 22.0, mode: 311, function: 1, measured_temp: 21.8 }
+  - { where: 6,  name: "Zona studio",           setpoint: 20.5, mode: 310, function: 1, measured_temp: 20.3 }
+  - { where: 7,  name: "Zona sala giochi",      setpoint: 18.0, mode: 311, function: 1, measured_temp: 17.9 }
+  - { where: 8,  name: "Zona garage",           setpoint: 10.0, mode: 102, function: 1, measured_temp: 9.5  }
+  - { where: 9,  name: "Zona cantina",          setpoint: 12.0, mode: 303, function: 1, measured_temp: 12.1 }
+  - { where: 10, name: "Zona piscina",          setpoint: 26.0, mode: 311, function: 2, measured_temp: 25.4 }
+  - { where: 11, name: "Zona palestra",         setpoint: 18.0, mode: 311, function: 1, measured_temp: 17.5 }
+  - { where: 12, name: "Zona sauna",            setpoint: 80.0, mode: 303, function: 1, measured_temp: 24.0 }
+  - { where: 13, name: "Zona server room",      setpoint: 18.0, mode: 311, function: 2, measured_temp: 20.1 }
+  - { where: 14, name: "Zona cinema",           setpoint: 21.0, mode: 311, function: 1, measured_temp: 20.9 }
+  - { where: 15, name: "Zona dépendance",       setpoint: 20.0, mode: 303, function: 1, measured_temp: 16.3 }
+
+probes:
+  - { where: 501, name: "Sonda esterna nord",  temp: 8.5,  drift_rate: 0.10, drift_min: 2.0,  drift_max: 16.0 }
+  - { where: 502, name: "Sonda esterna sud",   temp: 10.2, drift_rate: 0.10, drift_min: 3.0,  drift_max: 18.0 }
+  - { where: 503, name: "Sonda cantina",       temp: 13.0, drift_rate: 0.02, drift_min: 10.0, drift_max: 16.0 }
+  - { where: 504, name: "Sonda soffitta",      temp: 6.5,  drift_rate: 0.15, drift_min: 1.0,  drift_max: 22.0 }
+  - { where: 505, name: "Sonda piscina acqua", temp: 25.1, drift_rate: 0.03, drift_min: 20.0, drift_max: 30.0 }
+  - { where: 506, name: "Sonda garage",        temp: 9.0,  drift_rate: 0.05, drift_min: 4.0,  drift_max: 15.0 }
+  - { where: 507, name: "Sonda server room",   temp: 20.5, drift_rate: 0.04, drift_min: 16.0, drift_max: 24.0 }
+  - { where: 508, name: "Sonda dépendance",    temp: 15.5, drift_rate: 0.08, drift_min: 8.0,  drift_max: 22.0 }

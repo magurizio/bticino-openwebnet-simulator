@@ -1,0 +1,49 @@
+name: medium
+description: "Impianto medio: 20 luci, 8 tapparelle, 5 zone, 3 sonde"
+
+lights:
+  # Piano terra
+  - { where: 11, name: "Ingresso",          dimmable: false, state: 0 }
+  - { where: 12, name: "Soggiorno",          dimmable: true,  state: 7 }
+  - { where: 13, name: "Sala da pranzo",     dimmable: true,  state: 5 }
+  - { where: 14, name: "Cucina",             dimmable: false, state: 1 }
+  - { where: 15, name: "Lavanderia",         dimmable: false, state: 0 }
+  - { where: 16, name: "Bagno PT",           dimmable: false, state: 0 }
+  - { where: 17, name: "Studio",             dimmable: true,  state: 0 }
+  - { where: 18, name: "Garage",             dimmable: false, state: 0 }
+  # Piano primo
+  - { where: 21, name: "Corridoio P1",       dimmable: false, state: 0 }
+  - { where: 22, name: "Camera principale",  dimmable: true,  state: 3 }
+  - { where: 23, name: "Camera ospiti",      dimmable: false, state: 0 }
+  - { where: 24, name: "Camera ragazzi",     dimmable: false, state: 1 }
+  - { where: 25, name: "Bagno P1",           dimmable: false, state: 0 }
+  - { where: 26, name: "Cabina armadio",     dimmable: false, state: 0 }
+  # Esterno
+  - { where: 31, name: "Giardino fronte",    dimmable: false, state: 0 }
+  - { where: 32, name: "Giardino retro",     dimmable: false, state: 0 }
+  - { where: 33, name: "Vialetto",           dimmable: false, state: 1 }
+  - { where: 34, name: "Piscina",            dimmable: true,  state: 0 }
+  - { where: 35, name: "Pergola",            dimmable: false, state: 0 }
+  - { where: 36, name: "Portone",            dimmable: false, state: 0 }
+
+automations:
+  - { where: 51, name: "Tapparella soggiorno sx",  type: shutter, state: 0 }
+  - { where: 52, name: "Tapparella soggiorno dx",  type: shutter, state: 0 }
+  - { where: 53, name: "Tapparella cucina",        type: shutter, state: 0 }
+  - { where: 54, name: "Tapparella studio",        type: shutter, state: 0 }
+  - { where: 55, name: "Tapparella camera princ.", type: shutter, state: 0 }
+  - { where: 56, name: "Tapparella camera ospiti", type: shutter, state: 0 }
+  - { where: 57, name: "Tenda pergola",            type: awning,  state: 0 }
+  - { where: 58, name: "Cancello",                 type: gate,    state: 0 }
+
+thermos:
+  - { where: 1, name: "Zona giorno",    setpoint: 21.0, mode: 311, function: 1, measured_temp: 20.5 }
+  - { where: 2, name: "Zona notte",     setpoint: 19.0, mode: 311, function: 1, measured_temp: 18.8 }
+  - { where: 3, name: "Zona studio",    setpoint: 20.0, mode: 303, function: 1, measured_temp: 17.2 }
+  - { where: 4, name: "Zona bagni",     setpoint: 22.0, mode: 311, function: 1, measured_temp: 21.7 }
+  - { where: 5, name: "Zona esterno",   setpoint: 15.0, mode: 303, function: 2, measured_temp: 10.1 }
+
+probes:
+  - { where: 501, name: "Sonda esterna nord", temp: 9.2,  drift_rate: 0.08, drift_min: 4.0,  drift_max: 14.0 }
+  - { where: 502, name: "Sonda cantina",      temp: 13.5, drift_rate: 0.02, drift_min: 11.0, drift_max: 16.0 }
+  - { where: 503, name: "Sonda soffitta",     temp: 7.0,  drift_rate: 0.12, drift_min: 2.0,  drift_max: 18.0 }

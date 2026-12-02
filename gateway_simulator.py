@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""
+Simulatore gateway BTicino MyHome (protocollo OpenWebNet).
+
+Uso rapido:
+    python gateway_simulator.py --preset small
+    python gateway_simulator.py --plant plants/medium.yaml --port 20000
+    python gateway_simulator.py --preset small --password 54321
+    python gateway_simulator.py --preset small --nack-rate 0.1 --latency-ms 200
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import math
+import os
+import random
+import sys
+import time
+import yaml
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("owsim")
+
+# ── Costanti protocollo ───────────────────────────────────────────────────────
+
+ACK  = "*#*1##"
+NACK = "*#*0##"
+SESSION_CMD = "*99*0##"
+SESSION_MON = "*99*1##"
+
+# WHO=4 modalità
+THERMO_MANUAL   = 310
+THERMO_AUTO     = 311
+THERMO_OFF      = 303
+THERMO_ANTIFROST = 102
+
+# ── Modello impianto virtuale ─────────────────────────────────────────────────
+
+@dataclass
+class Light:
+    where: int
+    name: str
+    dimmable: bool
+    state: int  # 0=off, 1=on, 2-10=dimmer
+
+@dataclass
+class Automation:
+    where: int
+    name: str
+    type: str
+    state: int  # 0=stop, 1=su, 2=giù
+
+@dataclass
+class Thermo:
+    where: int
+    name: str
+    setpoint: float
+    mode: int        # 310/311/303/102
+    function: int    # 1=riscaldamento, 2=raffrescamento, 3=generico
+    measured_temp: float
+
+@dataclass
+class Probe:
+    where: int
+    name: str
+    temp: float
+    drift_rate: float   # °C per ciclo (ogni ~5s)
+    drift_min: float
+    drift_max: float
+    _direction: int = field(default=1, repr=False)  # +1 / -1
+
+    def tick(self) -> Optional[float]:
+        """Aggiorna temperatura. Ritorna nuovo valore se cambiato di ≥0.1°C."""
+        old = round(self.temp * 10) / 10
+        self.temp += self._direction * self.drift_rate * random.uniform(0.5, 1.5)
+        if self.temp >= self.drift_max:
+            self.temp = self.drift_max
+            self._direction = -1
+        elif self.temp <= self.drift_min:
+            self.temp = self.drift_min
+            self._direction = 1
+        new = round(self.temp * 10) / 10
+        return new if new != old else None
+
+
+class VirtualPlant:
+    def __init__(self, path: Path):
+        with open(path) as f:
+            data = yaml.safe_load(f)
+        self.name = data.get("name", "unknown")
+        self.lights: dict[int, Light] = {}
+        self.automations: dict[int, Automation] = {}
+        self.thermos: dict[int, Thermo] = {}
+        self.probes: dict[int, Probe] = {}
+
+        for d in data.get("lights", []):
+            l = Light(**d)
+            self.lights[l.where] = l
+
+        for d in data.get("automations", []):
+            a = Automation(**d)
+            self.automations[a.where] = a
+
+        for d in data.get("thermos", []):
+            t = Thermo(**d)
+            self.thermos[t.where] = t
+
+        for d in data.get("probes", []):
+            p = Probe(**d)
+            self.probes[p.where] = p
+
+        log.info(
+            "Impianto '%s': %d luci, %d automazioni, %d zone, %d sonde",
+            self.name, len(self.lights), len(self.automations),
+            len(self.thermos), len(self.probes),
+        )
+
+# ── Codifica temperatura BTicino ──────────────────────────────────────────────
+
+def encode_temp(celsius: float) -> str:
+    """21.5 → '0215', -2.3 → '1023'"""
+    sign = "1" if celsius < 0 else "0"
+    abs_c = abs(celsius)
+    int_part = int(abs_c)
+    dec_part = round((abs_c - int_part) * 10)
+    if dec_part == 10:
+        int_part += 1
+        dec_part = 0
+    return f"{sign}{int_part:02d}{dec_part}"
+
+
+def decode_temp(s: str) -> Optional[float]:
+    if len(s) != 4:
+        return None
+    try:
+        sign = -1.0 if s[0] == "1" else 1.0
+        return sign * (int(s[1:3]) + int(s[3]) / 10.0)
+    except ValueError:
+        return None
+
+# ── Auth OPEN (algoritmo proprietario BTicino) ────────────────────────────────
+
+def own_calc_passwd(password: int, nonce: str) -> int:
+    start = True
+    num1 = num2 = 0
+    for c in nonce:
+        if c != "0" and start:
+            num2 = password
+            start = False
+        n1, n2 = num1, num2
+        if   c == "1": n1 = (n2 & 0xFFFFFF80) >> 7;  n2 = (n2 << 25) & 0xFFFFFFFF
+        elif c == "2": n1 = (n2 & 0xFFFFFFF0) >> 4;  n2 = (n2 << 28) & 0xFFFFFFFF
+        elif c == "3": n1 = (n2 & 0xFFFFFFF8) >> 3;  n2 = (n2 << 29) & 0xFFFFFFFF
+        elif c == "4": n1 = (n2 << 1) & 0xFFFFFFFF;  n2 = n2 >> 31
+        elif c == "5": n1 = (n2 << 5) & 0xFFFFFFFF;  n2 = n2 >> 27
+        elif c == "6": n1 = (n2 << 12) & 0xFFFFFFFF; n2 = n2 >> 20
+        elif c == "7":
+            n1 = (n2 & 0xFF00) | ((n2 & 0xFF) << 24) | ((n2 & 0xFF0000) >> 16)
+            n2 = (n2 & 0xFF000000) >> 8
+        elif c == "8":
+            n1 = ((n2 & 0xFFFF) << 16) | (n2 >> 24)
+            n2 = (n2 & 0xFF0000) >> 8
+        elif c == "9": n1 = (~n2) & 0xFFFFFFFF
+        elif c == "0": n1 = n2
+        n1 &= 0xFFFFFFFF
+        n2 &= 0xFFFFFFFF
+        if c not in ("0", "9"):
+            n1 |= n2
+        num1 = num2 = n1
+    return num1
+
+# ── Configurazione scenari di errore ─────────────────────────────────────────
+
+@dataclass
+class ErrorConfig:
+    latency_ms: float = 0.0          # latenza fissa per ogni risposta
+    latency_jitter_ms: float = 0.0   # latenza casuale aggiuntiva
+    nack_rate: float = 0.0           # probabilità NACK casuale (0.0–1.0)
+    disconnect_after_s: float = 0.0  # disconnetti dopo N secondi (0=mai)
+    malformed_rate: float = 0.0      # probabilità frame malformato (0.0–1.0)
+    no_response_where: list = field(default_factory=list)  # WHERE che non rispondono
+    silent_gateway: bool = False      # non risponde a nulla (simulazione freeze)
+
+    async def apply_latency(self):
+        total = self.latency_ms
+        if self.latency_jitter_ms > 0:
+            total += random.uniform(0, self.latency_jitter_ms)
+        if total > 0:
+            await asyncio.sleep(total / 1000.0)
+
+    def should_nack(self) -> bool:
+        return self.nack_rate > 0 and random.random() < self.nack_rate
+
+    def should_malform(self) -> bool:
+        return self.malformed_rate > 0 and random.random() < self.malformed_rate
+
+    def is_silent_where(self, where: int) -> bool:
+        return where in self.no_response_where
+
+# ── Sessione TCP ──────────────────────────────────────────────────────────────
+
+class Session:
+    def __init__(self, reader, writer, plant: VirtualPlant,
+                 error_cfg: ErrorConfig, password: Optional[str],
+                 monitor_sessions: set):
+        self.reader = reader
+        self.writer = writer
+        self.plant = plant
+        self.error_cfg = error_cfg
+        self.password = password
+        self.monitor_sessions = monitor_sessions
+        self.is_monitor = False
+        self._buf = ""
+        peer = writer.get_extra_info("peername")
+        self._peer = f"{peer[0]}:{peer[1]}" if peer else "?"
+        self._start_time = time.monotonic()
+
+    # ── I/O ──────────────────────────────────────────────────────────────────
+
+    def _send(self, frame: str):
+        log.debug("→ [%s] %s", self._peer, frame)
+        self.writer.write(frame.encode())
+
+    async def _recv_frame(self) -> Optional[str]:
+        while "##" not in self._buf:
+            try:
+                chunk = await asyncio.wait_for(self.reader.read(1024), timeout=30)
+            except asyncio.TimeoutError:
+                return None
+            if not chunk:
+                return None
+            self._buf += chunk.decode(errors="replace")
+        idx = self._buf.index("##") + 2
+        frame = self._buf[:idx].strip()
+        self._buf = self._buf[idx:]
+        log.debug("← [%s] %s", self._peer, frame)
+        return frame
+
+    # ── Handshake ─────────────────────────────────────────────────────────────
+
+    async def run(self):
+        try:
+            await self._handshake()
+            if self.is_monitor:
+                self.monitor_sessions.add(self)
+                log.info("[%s] Sessione MONITOR attiva", self._peer)
+                await self._monitor_loop()
+            else:
+                log.info("[%s] Sessione COMANDI attiva", self._peer)
+                await self._command_loop()
+        except (ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError):
+            pass
+        except Exception as exc:
+            log.debug("[%s] Sessione chiusa: %s", self._peer, exc)
+        finally:
+            self.monitor_sessions.discard(self)
+            try:
+                self.writer.close()
+                await self.writer.wait_closed()
+            except Exception:
+                pass
+            log.info("[%s] Disconnesso", self._peer)
+
+    async def _handshake(self):
+        # 1. Hello
+        self._send(ACK)
+
+        # 2. Tipo sessione
+        frame = await self._recv_frame()
+        if frame is None:
+            raise ConnectionResetError("client disconnesso in handshake")
+
+        if frame == SESSION_CMD:
+            self.is_monitor = False
+        elif frame == SESSION_MON:
+            self.is_monitor = True
+        else:
+            self._send(NACK)
+            raise ValueError(f"Tipo sessione sconosciuto: {frame}")
+
+        # 3. Autenticazione
+        if self.password:
+            nonce = str(random.randint(100000000, 999999999))
+            self._send(f"*#{nonce}##")
+            resp = await self._recv_frame()
+            if resp is None:
+                raise ConnectionResetError("timeout auth")
+            # Verifica risposta OPEN
+            import re
+            m = re.match(r"^\*#(\d+)##$", resp.strip())
+            if not m:
+                self._send(NACK)
+                raise ValueError(f"Risposta auth malformata: {resp}")
+            expected = own_calc_passwd(int(self.password), nonce)
+            if int(m.group(1)) != expected:
+                self._send(NACK)
+                raise ValueError("Password errata")
+        self._send(ACK)
+
+    # ── Loop monitor ──────────────────────────────────────────────────────────
+
+    async def _monitor_loop(self):
+        # Mantieni la connessione aperta; gli eventi arrivano via send_event()
+        if self.error_cfg.disconnect_after_s > 0:
+            await asyncio.sleep(self.error_cfg.disconnect_after_s)
+            log.info("[%s] Disconnessione forzata (disconnect_after_s)", self._peer)
+            return
+        # Attendi EOF del client o timeout lungo
+        try:
+            while True:
+                chunk = await asyncio.wait_for(self.reader.read(64), timeout=300)
+                if not chunk:
+                    break
+        except asyncio.TimeoutError:
+            pass
+
+    # ── Loop comandi ──────────────────────────────────────────────────────────
+
+    async def _command_loop(self):
+        disconnect_at = (
+            time.monotonic() + self.error_cfg.disconnect_after_s
+            if self.error_cfg.disconnect_after_s > 0 else None
+        )
+        while True:
+            if disconnect_at and time.monotonic() >= disconnect_at:
+                log.info("[%s] Disconnessione forzata", self._peer)
+                return
+
+            timeout = max(0.5, disconnect_at - time.monotonic()) if disconnect_at else 300
+            try:
+                frame = await asyncio.wait_for(self._recv_frame(), timeout=timeout)
+            except asyncio.TimeoutError:
+                continue
+            if frame is None:
+                return
+
+            if self.error_cfg.silent_gateway:
+                log.debug("[%s] Gateway silenzioso, ignoro: %s", self._peer, frame)
+                continue
+
+            await self.error_cfg.apply_latency()
+
+            if self.error_cfg.should_malform():
+                malformed = frame[: len(frame) // 2] + "##"
+                log.debug("[%s] Frame malformato inviato: %s", self._peer, malformed)
+                self._send(malformed)
+                continue
+
+            await self._handle_command(frame)
+
+    async def _handle_command(self, frame: str):
+        import re
+
+        # NACK casuale (prima di tutto)
+        if self.error_cfg.should_nack():
+            log.debug("[%s] NACK casuale per: %s", self._peer, frame)
+            self._send(NACK)
+            return
+
+        # ── WHO=1: luce ──────────────────────────────────────────────────────
+        # Comando: *1*WHAT*WHERE##
+        m = re.match(r"^\*1\*(\d+)\*(\d+)##$", frame)
+        if m:
+            what, where = int(m.group(1)), int(m.group(2))
+            if self.error_cfg.is_silent_where(where):
+                return
+            if where not in self.plant.lights:
+                self._send(NACK)
+                return
+            light = self.plant.lights[where]
+            light.state = what
+            self._send(ACK)
+            await self._broadcast_event(1, what, where)
+            return
+
+        # Stato: *#1*WHERE##
+        m = re.match(r"^\*#1\*(\d+)##$", frame)
+        if m:
+            where = int(m.group(1))
+            if self.error_cfg.is_silent_where(where):
+                return
+            if where not in self.plant.lights:
+                self._send(NACK)
+                return
+            light = self.plant.lights[where]
+            self._send(f"*1*{light.state}*{where}##")
+            self._send(ACK)
+            return
+
+        # ── WHO=2: automazione ───────────────────────────────────────────────
+        # Comando: *2*WHAT*WHERE##
+        m = re.match(r"^\*2\*(\d+)\*(\d+)##$", frame)
+        if m:
+            what, where = int(m.group(1)), int(m.group(2))
+            if self.error_cfg.is_silent_where(where):
+                return
+            if where not in self.plant.automations:
+                self._send(NACK)
+                return
+            self.plant.automations[where].state = what
+            self._send(ACK)
+            await self._broadcast_event(2, what, where)
+            return
+
+        # Stato: *#2*WHERE##
+        m = re.match(r"^\*#2\*(\d+)##$", frame)
+        if m:
+            where = int(m.group(1))
+            if self.error_cfg.is_silent_where(where):
+                return
+            if where not in self.plant.automations:
+                self._send(NACK)
+                return
+            auto = self.plant.automations[where]
+            self._send(f"*2*{auto.state}*{where}##")
+            self._send(ACK)
+            return
+
+        # ── WHO=4: termostato ────────────────────────────────────────────────
+        # Cambio modalità: *4*WHAT*WHERE##
+        m = re.match(r"^\*4\*(\d+)\*(\d+)##$", frame)
+        if m:
+            what, where = int(m.group(1)), int(m.group(2))
+            if self.error_cfg.is_silent_where(where):
+                return
+            thermo = self.plant.thermos.get(where)
+            if thermo is None:
+                self._send(NACK)
+                return
+            thermo.mode = what
+            self._send(ACK)
+            await self._broadcast_event(4, what, where)
+            return
+
+        # Scrittura setpoint: *#4*WHERE*#14*TEMP*MODE##
+        m = re.match(r"^\*#4\*(\d+)\*#14\*(\d{4})\*(\d+)##$", frame)
+        if m:
+            where, temp_s, mode = int(m.group(1)), m.group(2), int(m.group(3))
+            if self.error_cfg.is_silent_where(where):
+                return
+            thermo = self.plant.thermos.get(where)
+            if thermo is None:
+                self._send(NACK)
+                return
+            temp = decode_temp(temp_s)
+            if temp is not None:
+                thermo.setpoint = temp
+                thermo.function = mode
+            self._send(ACK)
+            await self._broadcast_dim_event(4, where, 14,
+                                            [encode_temp(thermo.setpoint),
+                                             str(thermo.function)])
+            return
+
+        # Stato completo zona: *#4*WHERE##
+        m = re.match(r"^\*#4\*(\d+)##$", frame)
+        if m:
+            where = int(m.group(1))
+            if self.error_cfg.is_silent_where(where):
+                return
+            thermo = self.plant.thermos.get(where)
+            if thermo is None:
+                # Prova come sonda
+                probe = self.plant.probes.get(where)
+                if probe is None:
+                    self._send(NACK)
+                    return
+                self._send(f"*#4*{where}*0*{encode_temp(probe.temp)}##")
+                self._send(ACK)
+                return
+            self._send_thermo_full_status(thermo)
+            return
+
+        # Temperatura misurata: *#4*WHERE*0##
+        m = re.match(r"^\*#4\*(\d+)\*0##$", frame)
+        if m:
+            where = int(m.group(1))
+            if self.error_cfg.is_silent_where(where):
+                return
+            thermo = self.plant.thermos.get(where)
+            probe  = self.plant.probes.get(where)
+            if thermo is not None:
+                self._send(f"*#4*{where}*0*{encode_temp(thermo.measured_temp)}##")
+                self._send(ACK)
+            elif probe is not None:
+                self._send(f"*#4*{where}*0*{encode_temp(probe.temp)}##")
+                self._send(ACK)
+            else:
+                self._send(NACK)
+            return
+
+        # Setpoint: *#4*WHERE*14##
+        m = re.match(r"^\*#4\*(\d+)\*14##$", frame)
+        if m:
+            where = int(m.group(1))
+            if self.error_cfg.is_silent_where(where):
+                return
+            thermo = self.plant.thermos.get(where)
+            if thermo is None:
+                self._send(NACK)
+                return
+            self._send(f"*#4*{where}*14*{encode_temp(thermo.setpoint)}*{thermo.function}##")
+            self._send(ACK)
+            return
+
+        # Frame sconosciuto
+        log.warning("[%s] Frame sconosciuto: %s", self._peer, frame)
+        self._send(NACK)
+
+    def _send_thermo_full_status(self, t: Thermo):
+        """Risposta completa WHO=4: temperatura, setpoint, modalità + ACK."""
+        # DIM 0: temperatura misurata
+        self._send(f"*#4*{t.where}*0*{encode_temp(t.measured_temp)}##")
+        # DIM 14: setpoint + funzione
+        self._send(f"*#4*{t.where}*14*{encode_temp(t.setpoint)}*{t.function}##")
+        # Evento modalità corrente come frame normale
+        self._send(f"*4*{t.mode}*{t.where}##")
+        self._send(ACK)
+
+    # ── Broadcast ─────────────────────────────────────────────────────────────
+
+    async def _broadcast_event(self, who: int, what: int, where: int):
+        frame = f"*{who}*{what}*{where}##"
+        for s in list(self.monitor_sessions):
+            if s is not self:
+                try:
+                    s._send(frame)
+                except Exception:
+                    pass
+
+    async def _broadcast_dim_event(self, who: int, where: int, dim: int,
+                                    values: list):
+        vals = "*".join(values)
+        frame = f"*#{who}*{where}*{dim}*{vals}##"
+        for s in list(self.monitor_sessions):
+            try:
+                s._send(frame)
+            except Exception:
+                pass
+
+# ── Server principale ─────────────────────────────────────────────────────────
+
+class GatewaySimulator:
+    def __init__(self, host: str, port: int, plant: VirtualPlant,
+                 error_cfg: ErrorConfig, password: Optional[str],
+                 probe_interval_s: float = 5.0):
+        self.host = host
+        self.port = port
+        self.plant = plant
+        self.error_cfg = error_cfg
+        self.password = password
+        self.probe_interval_s = probe_interval_s
+        self.monitor_sessions: set[Session] = set()
+        self._server = None
+
+    async def start(self):
+        self._server = await asyncio.start_server(
+            self._handle_client, self.host, self.port
+        )
+        addrs = [str(s.getsockname()) for s in self._server.sockets]
+        log.info("Gateway simulatore in ascolto su %s", ", ".join(addrs))
+        asyncio.create_task(self._probe_ticker())
+        async with self._server:
+            await self._server.serve_forever()
+
+    async def _handle_client(self, reader, writer):
+        session = Session(
+            reader, writer, self.plant,
+            self.error_cfg, self.password,
+            self.monitor_sessions,
+        )
+        asyncio.create_task(session.run())
+
+    async def _probe_ticker(self):
+        """Aggiorna temperature sonde e invia eventi monitor."""
+        while True:
+            await asyncio.sleep(self.probe_interval_s)
+            for probe in self.plant.probes.values():
+                new_temp = probe.tick()
+                if new_temp is not None and self.monitor_sessions:
+                    frame = f"*#4*{probe.where}*0*{encode_temp(new_temp)}##"
+                    log.debug("Sonda %d → %.1f°C → %s", probe.where, new_temp, frame)
+                    for s in list(self.monitor_sessions):
+                        try:
+                            s._send(frame)
+                        except Exception:
+                            pass
+
+# ── CLI ───────────────────────────────────────────────────────────────────────
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Simulatore gateway BTicino MyHome (OpenWebNet)"
+    )
+    p.add_argument("--host", default="0.0.0.0", help="Indirizzo di ascolto")
+    p.add_argument("--port", type=int, default=20000, help="Porta TCP (default 20000)")
+    p.add_argument("--password", default="", help="Password OPEN (vuoto = nessuna)")
+    p.add_argument(
+        "--preset", choices=["small", "medium", "large"],
+        help="Usa impianto preset"
+    )
+    p.add_argument("--plant", help="Percorso file YAML impianto custom")
+    p.add_argument("--probe-interval", type=float, default=5.0,
+                   help="Intervallo aggiornamento sonde in secondi (default 5)")
+    # Scenari di errore
+    err = p.add_argument_group("scenari di errore")
+    err.add_argument("--latency-ms", type=float, default=0,
+                     help="Latenza fissa aggiunta a ogni risposta (ms)")
+    err.add_argument("--latency-jitter-ms", type=float, default=0,
+                     help="Latenza casuale aggiuntiva max (ms)")
+    err.add_argument("--nack-rate", type=float, default=0,
+                     help="Probabilità NACK casuale 0.0–1.0")
+    err.add_argument("--disconnect-after", type=float, default=0,
+                     help="Disconnetti sessioni dopo N secondi (0=mai)")
+    err.add_argument("--malformed-rate", type=float, default=0,
+                     help="Probabilità frame malformato 0.0–1.0")
+    err.add_argument("--no-response-where", type=int, nargs="+", default=[],
+                     metavar="WHERE",
+                     help="Indirizzi WHERE che non rispondono")
+    err.add_argument("--silent-gateway", action="store_true",
+                     help="Il gateway non risponde a nessun comando")
+    return p
+
+
+def resolve_plant_path(args) -> Path:
+    if args.plant:
+        return Path(args.plant)
+    if args.preset:
+        here = Path(__file__).parent
+        return here / "plants" / f"{args.preset}.yaml"
+    # default: small
+    here = Path(__file__).parent
+    return here / "plants" / "small.yaml"
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+
+    plant_path = resolve_plant_path(args)
+    if not plant_path.exists():
+        print(f"Errore: file impianto non trovato: {plant_path}", file=sys.stderr)
+        sys.exit(1)
+
+    plant = VirtualPlant(plant_path)
+    error_cfg = ErrorConfig(
+        latency_ms=args.latency_ms,
+        latency_jitter_ms=args.latency_jitter_ms,
+        nack_rate=args.nack_rate,
+        disconnect_after_s=args.disconnect_after,
+        malformed_rate=args.malformed_rate,
+        no_response_where=args.no_response_where,
+        silent_gateway=args.silent_gateway,
+    )
+    password = args.password if args.password else None
+
+    sim = GatewaySimulator(
+        host=args.host,
+        port=args.port,
+        plant=plant,
+        error_cfg=error_cfg,
+        password=password,
+        probe_interval_s=args.probe_interval,
+    )
+
+    try:
+        asyncio.run(sim.start())
+    except KeyboardInterrupt:
+        log.info("Simulatore fermato.")
+
+
+if __name__ == "__main__":
+    main()

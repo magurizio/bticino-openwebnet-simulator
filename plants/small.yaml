@@ -1,0 +1,50 @@
+name: small
+description: "Impianto piccolo: 5 luci, 2 tapparelle, 1 zona, 1 sonda"
+
+lights:
+  - where: 11
+    name: "Soggiorno"
+    dimmable: false
+    state: 1
+  - where: 12
+    name: "Cucina"
+    dimmable: false
+    state: 0
+  - where: 21
+    name: "Camera"
+    dimmable: true
+    state: 5
+  - where: 22
+    name: "Bagno"
+    dimmable: false
+    state: 0
+  - where: 31
+    name: "Ingresso"
+    dimmable: false
+    state: 1
+
+automations:
+  - where: 51
+    name: "Tapparella soggiorno"
+    type: shutter
+    state: 0
+  - where: 52
+    name: "Tapparella camera"
+    type: shutter
+    state: 0
+
+thermos:
+  - where: 1
+    name: "Zona soggiorno"
+    setpoint: 20.0
+    mode: 311
+    function: 1
+    measured_temp: 19.3
+
+probes:
+  - where: 501
+    name: "Sonda esterna"
+    temp: 8.5
+    drift_rate: 0.05
+    drift_min: 5.0
+    drift_max: 12.0
