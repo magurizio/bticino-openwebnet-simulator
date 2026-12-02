@@ -11,6 +11,8 @@ Uso rapido:
 
 import argparse
 import asyncio
+import hashlib
+import hmac as hmac_lib
 import json
 import logging
 import math
@@ -150,6 +152,25 @@ def decode_temp(s: str) -> Optional[float]:
     except ValueError:
         return None
 
+# ── Auth HMAC-SHA (gateway firmware recente) ─────────────────────────────────
+
+def own_calc_hmac(password: str, ra: str, rb: str, algo: str) -> str:
+    """Calcola HMAC-SHA1 o HMAC-SHA256 identico all'app Flutter.
+
+    key  = password in UTF-8
+    msg  = Ra + Rb in UTF-8 (le due stringhe hex concatenate)
+    """
+    key = password.encode()
+    msg = (ra + rb).encode()
+    digest = hmac_lib.new(key, msg, algo).hexdigest()
+    return digest
+
+
+def _random_hex32() -> str:
+    """Genera un nonce hex di 32 caratteri (128 bit)."""
+    return "".join(f"{random.randint(0, 255):02x}" for _ in range(16))
+
+
 # ── Auth OPEN (algoritmo proprietario BTicino) ────────────────────────────────
 
 def own_calc_passwd(password: int, nonce: str) -> int:
@@ -214,13 +235,14 @@ class ErrorConfig:
 class Session:
     def __init__(self, reader, writer, plant: VirtualPlant,
                  error_cfg: ErrorConfig, password: Optional[str],
-                 monitor_sessions: set):
+                 monitor_sessions: set, auth_method: str = "open"):
         self.reader = reader
         self.writer = writer
         self.plant = plant
         self.error_cfg = error_cfg
         self.password = password
         self.monitor_sessions = monitor_sessions
+        self.auth_method = auth_method  # "open" | "hmac-sha1" | "hmac-sha256"
         self.is_monitor = False
         self._buf = ""
         peer = writer.get_extra_info("peername")
@@ -274,6 +296,8 @@ class Session:
             log.info("[%s] Disconnesso", self._peer)
 
     async def _handshake(self):
+        import re
+
         # 1. Hello
         self._send(ACK)
 
@@ -290,23 +314,57 @@ class Session:
             self._send(NACK)
             raise ValueError(f"Tipo sessione sconosciuto: {frame}")
 
-        # 3. Autenticazione
-        if self.password:
-            nonce = str(random.randint(100000000, 999999999))
-            self._send(f"*#{nonce}##")
-            resp = await self._recv_frame()
-            if resp is None:
-                raise ConnectionResetError("timeout auth")
-            # Verifica risposta OPEN
-            import re
-            m = re.match(r"^\*#(\d+)##$", resp.strip())
-            if not m:
-                self._send(NACK)
-                raise ValueError(f"Risposta auth malformata: {resp}")
-            expected = own_calc_passwd(int(self.password), nonce)
-            if int(m.group(1)) != expected:
-                self._send(NACK)
-                raise ValueError("Password errata")
+        # 3. Autenticazione — salta se nessuna password
+        if not self.password:
+            self._send(ACK)
+            return
+
+        if self.auth_method == "hmac-sha1":
+            await self._handshake_hmac(hash_type=1)
+        elif self.auth_method == "hmac-sha256":
+            await self._handshake_hmac(hash_type=2)
+        else:
+            await self._handshake_open()
+
+    async def _handshake_open(self):
+        import re
+        nonce = str(random.randint(100000000, 999999999))
+        self._send(f"*#{nonce}##")
+        resp = await self._recv_frame()
+        if resp is None:
+            raise ConnectionResetError("timeout auth OPEN")
+        m = re.match(r"^\*#(\d+)##$", resp.strip())
+        if not m:
+            self._send(NACK)
+            raise ValueError(f"Risposta auth OPEN malformata: {resp}")
+        expected = own_calc_passwd(int(self.password), nonce)
+        if int(m.group(1)) != expected:
+            self._send(NACK)
+            raise ValueError("Password errata (OPEN)")
+        log.debug("[%s] Auth OPEN OK", self._peer)
+        self._send(ACK)
+
+    async def _handshake_hmac(self, hash_type: int):
+        import re
+        algo = "sha1" if hash_type == 1 else "sha256"
+        # 1. Annuncia metodo
+        self._send(f"*98*{hash_type}##")
+        # 2. Invia i due nonce Ra e Rb
+        ra, rb = _random_hex32(), _random_hex32()
+        self._send(f"*#{ra}*{rb}##")
+        # 3. Leggi risposta client
+        resp = await self._recv_frame()
+        if resp is None:
+            raise ConnectionResetError(f"timeout auth HMAC-SHA{algo}")
+        m = re.match(r"^\*#([0-9a-fA-F]+)##$", resp.strip())
+        if not m:
+            self._send(NACK)
+            raise ValueError(f"Risposta auth HMAC malformata: {resp}")
+        expected = own_calc_hmac(self.password, ra, rb, algo)
+        if m.group(1).lower() != expected.lower():
+            self._send(NACK)
+            raise ValueError(f"Password errata (HMAC-SHA{algo})")
+        log.debug("[%s] Auth HMAC-SHA%s OK", self._peer, algo.upper())
         self._send(ACK)
 
     # ── Loop monitor ──────────────────────────────────────────────────────────
@@ -591,13 +649,15 @@ class Session:
 class GatewaySimulator:
     def __init__(self, host: str, port: int, plant: VirtualPlant,
                  error_cfg: ErrorConfig, password: Optional[str],
-                 probe_interval_s: float = 5.0):
+                 probe_interval_s: float = 5.0,
+                 auth_method: str = "open"):
         self.host = host
         self.port = port
         self.plant = plant
         self.error_cfg = error_cfg
         self.password = password
         self.probe_interval_s = probe_interval_s
+        self.auth_method = auth_method
         self.monitor_sessions: set[Session] = set()
         self._server = None
 
@@ -616,6 +676,7 @@ class GatewaySimulator:
             reader, writer, self.plant,
             self.error_cfg, self.password,
             self.monitor_sessions,
+            auth_method=self.auth_method,
         )
         asyncio.create_task(session.run())
 
@@ -642,7 +703,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--host", default="0.0.0.0", help="Indirizzo di ascolto")
     p.add_argument("--port", type=int, default=20000, help="Porta TCP (default 20000)")
-    p.add_argument("--password", default="", help="Password OPEN (vuoto = nessuna)")
+    p.add_argument("--password", default="", help="Password gateway (vuoto = nessuna)")
+    p.add_argument(
+        "--auth-method", default="open",
+        choices=["open", "hmac-sha1", "hmac-sha256"],
+        help="Metodo di autenticazione: open (default, gateway legacy), "
+             "hmac-sha1 o hmac-sha256 (gateway firmware recente)",
+    )
     p.add_argument(
         "--preset", choices=["small", "medium", "large"],
         help="Usa impianto preset"
@@ -717,6 +784,7 @@ def main():
         error_cfg=error_cfg,
         password=password,
         probe_interval_s=args.probe_interval,
+        auth_method=args.auth_method,
     )
 
     try:

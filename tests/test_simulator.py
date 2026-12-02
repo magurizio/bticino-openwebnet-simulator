@@ -10,8 +10,11 @@ Requisiti: pytest, pyyaml
 """
 
 import asyncio
+import hashlib
+import hmac as hmac_lib
 import os
 import random
+import re
 import socket
 import sys
 import time
@@ -25,7 +28,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from gateway_simulator import (
     GatewaySimulator, VirtualPlant, ErrorConfig,
-    own_calc_passwd, encode_temp, decode_temp,
+    own_calc_passwd, own_calc_hmac, _random_hex32,
+    encode_temp, decode_temp,
 )
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -68,15 +72,31 @@ class OwnClient:
         if resp == ACK:
             return  # nessuna password
 
-        import re
-        m = re.match(r"^\*#(\d+)##$", resp)
-        assert m, f"Risposta auth inattesa: {resp!r}"
-        nonce = m.group(1)
         assert self.password, "Il gateway richiede una password"
+
+        # HMAC-SHA: *98*1## o *98*2##
+        m_hmac = re.match(r"^\*98\*([12])##$", resp)
+        if m_hmac:
+            hash_type = int(m_hmac.group(1))
+            algo = "sha1" if hash_type == 1 else "sha256"
+            challenge = self._recv_frame()
+            m_ch = re.match(r"^\*#([0-9a-fA-F]+)\*([0-9a-fA-F]+)##$", challenge)
+            assert m_ch, f"Challenge HMAC malformata: {challenge!r}"
+            ra, rb = m_ch.group(1), m_ch.group(2)
+            response = own_calc_hmac(self.password, ra, rb, algo)
+            self._send(f"*#{response}##")
+            ack = self._recv_frame()
+            assert ack == ACK, f"Password errata (HMAC-SHA{algo}), ricevuto: {ack!r}"
+            return
+
+        # OPEN: *#<nonce>##
+        m_open = re.match(r"^\*#(\d+)##$", resp)
+        assert m_open, f"Risposta auth inattesa: {resp!r}"
+        nonce = m_open.group(1)
         response = own_calc_passwd(int(self.password), nonce)
         self._send(f"*#{response}##")
         ack = self._recv_frame()
-        assert ack == ACK, f"Password errata, ricevuto: {ack!r}"
+        assert ack == ACK, f"Password errata (OPEN), ricevuto: {ack!r}"
 
     def send(self, frame: str) -> str:
         self._send(frame)
@@ -173,6 +193,26 @@ def sim_with_password():
 
 
 @pytest.fixture(scope="module")
+def sim_hmac_sha1():
+    port = free_port()
+    plant = VirtualPlant(PLANTS_DIR / "small.yaml")
+    sim = GatewaySimulator("127.0.0.1", port, plant, ErrorConfig(), "54321",
+                           auth_method="hmac-sha1")
+    run_simulator_in_thread(sim)
+    yield sim
+
+
+@pytest.fixture(scope="module")
+def sim_hmac_sha256():
+    port = free_port()
+    plant = VirtualPlant(PLANTS_DIR / "small.yaml")
+    sim = GatewaySimulator("127.0.0.1", port, plant, ErrorConfig(), "54321",
+                           auth_method="hmac-sha256")
+    run_simulator_in_thread(sim)
+    yield sim
+
+
+@pytest.fixture(scope="module")
 def sim_nack():
     port = free_port()
     plant = VirtualPlant(PLANTS_DIR / "small.yaml")
@@ -252,6 +292,63 @@ class TestHandshake:
         with pytest.raises((AssertionError, ConnectionResetError)):
             c.connect_cmd()
         c.close()
+
+
+# ── Test auth HMAC ───────────────────────────────────────────────────────────
+
+class TestHmacAuth:
+    def test_hmac_sha1_correct_password(self, sim_hmac_sha1):
+        c = OwnClient("127.0.0.1", sim_hmac_sha1.port, password="54321")
+        c.connect_cmd()
+        # Verifica che la sessione funzioni dopo auth HMAC-SHA1
+        resp = c.send("*1*1*11##")
+        assert resp == ACK
+        c.close()
+
+    def test_hmac_sha1_wrong_password(self, sim_hmac_sha1):
+        c = OwnClient("127.0.0.1", sim_hmac_sha1.port, password="99999")
+        with pytest.raises((AssertionError, ConnectionResetError)):
+            c.connect_cmd()
+        c.close()
+
+    def test_hmac_sha256_correct_password(self, sim_hmac_sha256):
+        c = OwnClient("127.0.0.1", sim_hmac_sha256.port, password="54321")
+        c.connect_cmd()
+        resp = c.send("*1*1*11##")
+        assert resp == ACK
+        c.close()
+
+    def test_hmac_sha256_wrong_password(self, sim_hmac_sha256):
+        c = OwnClient("127.0.0.1", sim_hmac_sha256.port, password="00000")
+        with pytest.raises((AssertionError, ConnectionResetError)):
+            c.connect_cmd()
+        c.close()
+
+    def test_hmac_sha1_monitor_session(self, sim_hmac_sha1):
+        """La sessione monitor funziona con HMAC-SHA1."""
+        mon = OwnClient("127.0.0.1", sim_hmac_sha1.port, password="54321")
+        mon.connect_mon()
+        cmd = OwnClient("127.0.0.1", sim_hmac_sha1.port, password="54321")
+        cmd.connect_cmd()
+        cmd.send("*1*1*12##")
+        event = mon.recv_event(timeout=2.0)
+        assert event == "*1*1*12##"
+        cmd.close()
+        mon.close()
+
+    def test_own_calc_hmac_sha1(self):
+        result = own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha1")
+        assert len(result) == 40  # SHA1 hex = 40 chars
+        assert result == own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha1")
+
+    def test_own_calc_hmac_sha256(self):
+        result = own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha256")
+        assert len(result) == 64  # SHA256 hex = 64 chars
+
+    def test_hmac_different_nonces_different_results(self):
+        r1 = own_calc_hmac("54321", _random_hex32(), _random_hex32(), "sha1")
+        r2 = own_calc_hmac("54321", _random_hex32(), _random_hex32(), "sha1")
+        assert r1 != r2  # nonce diversi → risposte diverse
 
 
 # ── Test WHO=1: luci ──────────────────────────────────────────────────────────
