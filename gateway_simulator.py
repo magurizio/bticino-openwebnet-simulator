@@ -30,6 +30,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%H:%M:%S",
 )
+# Il livello viene aggiornato dopo il parsing degli argomenti CLI
 log = logging.getLogger("owsim")
 
 # ── Costanti protocollo ───────────────────────────────────────────────────────
@@ -649,6 +650,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--plant", help="Percorso file YAML impianto custom")
     p.add_argument("--probe-interval", type=float, default=5.0,
                    help="Intervallo aggiornamento sonde in secondi (default 5)")
+    p.add_argument(
+        "--log-level", default="DEBUG",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Livello di log (default DEBUG: mostra tutti i frame grezzi; "
+             "INFO: solo eventi in linguaggio naturale)",
+    )
     # Scenari di errore
     err = p.add_argument_group("scenari di errore")
     err.add_argument("--latency-ms", type=float, default=0,
@@ -683,6 +690,8 @@ def resolve_plant_path(args) -> Path:
 def main():
     parser = build_parser()
     args = parser.parse_args()
+
+    logging.getLogger().setLevel(getattr(logging, args.log_level))
 
     plant_path = resolve_plant_path(args)
     if not plant_path.exists():
