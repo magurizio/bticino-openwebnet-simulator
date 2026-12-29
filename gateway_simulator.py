@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from own_extended import ExtendedPlant
+
 # ── Logging ───────────────────────────────────────────────────────────────────
 
 logging.basicConfig(
@@ -41,6 +43,7 @@ ACK  = "*#*1##"
 NACK = "*#*0##"
 SESSION_CMD = "*99*0##"
 SESSION_MON = "*99*1##"
+SESSION_SCENARIO = "*99*9##"  # programmazione scenari (WHO 0 §4)
 
 # WHO=4 modalità
 THERMO_MANUAL   = 310
@@ -56,6 +59,7 @@ class Light:
     name: str
     dimmable: bool
     state: int  # 0=off, 1=on, 2-10=dimmer
+    groups: list = field(default_factory=list)  # gruppi SCS (#1-#255)
 
 @dataclass
 class Automation:
@@ -63,6 +67,10 @@ class Automation:
     name: str
     type: str
     state: int  # 0=stop, 1=su, 2=giù
+    groups: list = field(default_factory=list)
+    travel_s: float = 0      # durata corsa; 0 = nessuno stop automatico
+    advanced: bool = False   # attuatore con posizione in percentuale
+    level: int = 100         # 0=chiusa, 100=aperta
 
 @dataclass
 class Thermo:
@@ -72,6 +80,8 @@ class Thermo:
     mode: int        # 310/311/303/102
     function: int    # 1=riscaldamento, 2=raffrescamento, 3=generico
     measured_temp: float
+    offset: int = 0          # manopola locale, da -3 a +3
+    fan: int = 15            # fan coil: 0=auto, 1-3=velocità, 15=spento
 
 @dataclass
 class Probe:
@@ -101,6 +111,7 @@ class VirtualPlant:
     def __init__(self, path: Path):
         with open(path) as f:
             data = yaml.safe_load(f)
+        self.base_dir = Path(path).resolve().parent.parent
         self.name = data.get("name", "unknown")
         self.lights: dict[int, Light] = {}
         self.automations: dict[int, Automation] = {}
@@ -128,6 +139,7 @@ class VirtualPlant:
             self.name, len(self.lights), len(self.automations),
             len(self.thermos), len(self.probes),
         )
+        self.ext = ExtendedPlant(self, data)
 
 # ── Codifica temperatura BTicino ──────────────────────────────────────────────
 
@@ -306,7 +318,7 @@ class Session:
         if frame is None:
             raise ConnectionResetError("client disconnesso in handshake")
 
-        if frame == SESSION_CMD:
+        if frame in (SESSION_CMD, SESSION_SCENARIO):
             self.is_monitor = False
         elif frame == SESSION_MON:
             self.is_monitor = True
@@ -425,6 +437,18 @@ class Session:
         if self.error_cfg.should_nack():
             log.debug("[%s] NACK casuale per: %s", self._peer, frame)
             self._send(NACK)
+            return
+
+        # ── Funzioni estese (own_extended.py) ────────────────────────────────
+        m = re.match(r"^\*(?:#\d+|\d+\*[\d#]*)\*#?(\d+)", frame)
+        silent = m and self.error_cfg.is_silent_where(int(m.group(1)))
+        result = None if silent else self.plant.ext.handle(frame)
+        if not silent:
+            self.plant.ext.record(frame)
+        if result is not None:
+            for reply in result.replies:
+                self._send(reply)
+            self._broadcast_frames(result.events)
             return
 
         # ── WHO=1: luce ──────────────────────────────────────────────────────
@@ -625,6 +649,9 @@ class Session:
 
     # ── Broadcast ─────────────────────────────────────────────────────────────
 
+    def _broadcast_frames(self, frames: list):
+        broadcast(self.monitor_sessions, frames)
+
     async def _broadcast_event(self, who: int, what: int, where: int):
         frame = f"*{who}*{what}*{where}##"
         for s in list(self.monitor_sessions):
@@ -644,13 +671,22 @@ class Session:
             except Exception:
                 pass
 
+def broadcast(sessions: set, frames: list):
+    for s in list(sessions):
+        for frame in frames:
+            try:
+                s._send(frame)
+            except Exception:
+                break
+
+
 # ── Server principale ─────────────────────────────────────────────────────────
 
 class GatewaySimulator:
     def __init__(self, host: str, port: int, plant: VirtualPlant,
                  error_cfg: ErrorConfig, password: Optional[str],
                  probe_interval_s: float = 5.0,
-                 auth_method: str = "open"):
+                 auth_method: str = "open", video_port: int = 0):
         self.host = host
         self.port = port
         self.plant = plant
@@ -658,6 +694,7 @@ class GatewaySimulator:
         self.password = password
         self.probe_interval_s = probe_interval_s
         self.auth_method = auth_method
+        self.video_port = video_port
         self.monitor_sessions: set[Session] = set()
         self._server = None
 
@@ -668,6 +705,12 @@ class GatewaySimulator:
         addrs = [str(s.getsockname()) for s in self._server.sockets]
         log.info("Gateway simulatore in ascolto su %s", ", ".join(addrs))
         asyncio.create_task(self._probe_ticker())
+        self.plant.ext.emit = lambda frames: broadcast(self.monitor_sessions, frames)
+        self.plant.ext.start()
+        if self.video_port:
+            self._video = await asyncio.start_server(
+                self._handle_video, self.host, self.video_port)
+            log.info("Video server su http://%s:%d/telecamera.php", self.host, self.video_port)
         async with self._server:
             await self._server.serve_forever()
 
@@ -679,6 +722,29 @@ class GatewaySimulator:
             auth_method=self.auth_method,
         )
         asyncio.create_task(session.run())
+
+    async def _handle_video(self, reader, writer):
+        """Immagine della telecamera attiva (WHO 7 §4)."""
+        try:
+            request = await asyncio.wait_for(reader.readline(), timeout=5)
+            while (await asyncio.wait_for(reader.readline(), timeout=5)).strip():
+                pass
+            ext = self.plant.ext
+            cam = ext.cameras.get(ext.active_camera)
+            path = request.split()[1].decode().split("?")[0] if len(request.split()) > 1 else ""
+            if path == "/telecamera.php" and cam:
+                body = (self.plant.base_dir / cam.image).read_bytes()
+                head = "200 OK\r\nServer: grabtofile"
+            else:
+                body, head = b"", "404 Not Found"
+            writer.write((f"HTTP/1.1 {head}\r\nConnection: close\r\n"
+                          f"Content-Length: {len(body)}\r\n"
+                          "Content-Type: image/jpeg\r\n\r\n").encode() + body)
+            await writer.drain()
+        except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+            log.warning("Video server: %s", exc)
+        finally:
+            writer.close()
 
     async def _probe_ticker(self):
         """Aggiorna temperature sonde e invia eventi monitor."""
@@ -711,7 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
              "hmac-sha1 o hmac-sha256 (gateway firmware recente)",
     )
     p.add_argument(
-        "--preset", choices=["small", "medium", "large"],
+        "--preset", choices=["small", "medium", "large", "full"],
         help="Usa impianto preset"
     )
     p.add_argument("--plant", help="Percorso file YAML impianto custom")
@@ -723,6 +789,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Livello di log (default DEBUG: mostra tutti i frame grezzi; "
              "INFO: solo eventi in linguaggio naturale)",
     )
+    p.add_argument("--video-port", type=int, default=0,
+                   help="Porta HTTP per le immagini delle telecamere (0=disattivo)")
     # Scenari di errore
     err = p.add_argument_group("scenari di errore")
     err.add_argument("--latency-ms", type=float, default=0,
@@ -785,6 +853,7 @@ def main():
         password=password,
         probe_interval_s=args.probe_interval,
         auth_method=args.auth_method,
+        video_port=args.video_port,
     )
 
     try:

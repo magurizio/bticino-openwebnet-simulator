@@ -1,0 +1,102 @@
+name: full
+description: "Impianto dimostrativo con tutte le funzioni simulate"
+
+# *#4*ZONA## risponde come da documento WHO 4 §1.5.6 (con offset locale)
+documented_status: true
+
+gateway:
+  model: 4                      # 2 MHServer, 4 MH200, 6 F452, 7 F452V, 11 MHServer2, 13 H4684
+  ip: 192.168.1.35
+  netmask: 255.255.255.0
+  mac: "00:03:50:00:12:34"
+  firmware: 1.0.19
+
+lights:
+  - { where: 11, name: "Ingresso",         dimmable: false, state: 0, groups: [1] }
+  - { where: 12, name: "Soggiorno",        dimmable: true,  state: 7, groups: [1] }
+  - { where: 13, name: "Sala da pranzo",   dimmable: true,  state: 0, groups: [1] }
+  - { where: 14, name: "Cucina",           dimmable: false, state: 1 }
+  - { where: 21, name: "Corridoio notte",  dimmable: false, state: 0 }
+  - { where: 22, name: "Camera",           dimmable: true,  state: 3 }
+  - { where: 23, name: "Bagno",            dimmable: false, state: 0 }
+  - { where: 31, name: "Giardino",         dimmable: false, state: 0 }
+
+automations:
+  - { where: 51, name: "Tapparella soggiorno", type: shutter, state: 0, travel_s: 15, groups: [2] }
+  - { where: 52, name: "Tapparella cucina",    type: shutter, state: 0, travel_s: 12, groups: [2] }
+  - { where: 53, name: "Tapparella camera",    type: shutter, state: 0, travel_s: 20, advanced: true, level: 60 }
+  - { where: 57, name: "Tenda pergola",        type: awning,  state: 0, travel_s: 25, level: 0 }
+  - { where: 58, name: "Cancello",             type: gate,    state: 0, travel_s: 10, level: 0 }
+
+thermos:
+  - { where: 1, name: "Zona giorno", setpoint: 21.0, mode: 311, function: 1, measured_temp: 20.2, offset: 1 }
+  - { where: 2, name: "Zona notte",  setpoint: 19.0, mode: 311, function: 1, measured_temp: 18.8 }
+  - { where: 3, name: "Bagno",       setpoint: 22.0, mode: 310, function: 1, measured_temp: 21.7, fan: 2 }
+
+probes:
+  - { where: 501, name: "Sonda esterna", temp: 9.2, drift_rate: 0.08, drift_min: 4.0, drift_max: 14.0 }
+
+# WHO 0 — moduli scenari F420 (16 scenari) / IR 3456 (20, non programmabili)
+scenario_modules:
+  - where: "01"
+    name: "Modulo scenari"
+    scenarios:
+      1: ["*1*1*14##", "*1*8*12##", "*2*1*#2##"]        # Buongiorno
+      2: ["*1*0*0##", "*2*2*#2##"]                       # Buonanotte
+      3: ["*1*2*12##", "*1*0*14##"]                      # Cinema
+
+# WHO 17 — scene di MH200N / MH202
+scenes:
+  - { where: 1, name: "Esco di casa", actions: ["*1*0*0##", "*2*2*0##", "*4*303*#1##"] }
+  - { where: 2, name: "Rientro",      actions: ["*1*1*11##", "*4*311*#1##"] }
+
+# WHO 15 / 25 — pulsanti CEN e CEN PLUS (azioni alla pressione breve)
+cen:
+  - { where: "22", button: 2, actions: ["*1*1*22##"] }
+  - { where: "21", button: 1, actions: ["*1*1*31##"] }
+
+# WHO 18 — energia
+meters:
+  - { where: 51, name: "Generale",      watt: 650, total_wh: 12500000 }
+  - { where: 52, name: "Climatizzatore", watt: 180, total_wh: 1800000 }
+load_actuators:
+  - { where: "71#0", name: "Lavatrice", energy_wh: [48200, 5100] }
+  - { where: "72#0", name: "Forno",     energy_wh: [91500, 7300] }
+stop_go:
+  - { where: 11, name: "Salvavita Stop&Go" }
+
+# WHO 22 — diffusione sonora
+sources:
+  - { id: 1, name: "Radio",  kind: radio, state: 1 }
+  - { id: 2, name: "Stereo", kind: aux }
+speakers:
+  - { area: 1, point: 1, name: "Soggiorno", state: 1, volume: 12 }
+  - { area: 1, point: 2, name: "Cucina" }
+  - { area: 2, point: 1, name: "Camera" }
+
+# WHO 5 / 9 — antifurto
+alarm:
+  engaged: false
+  zones:
+    - { n: 1, name: "Porte" }
+    - { n: 2, name: "Finestre" }
+    - { n: 3, name: "Volumetrici", engaged: false }
+  aux: { 1: 1 }
+
+# WHO 25 — contatti e IR
+contacts:
+  - { where: 311, name: "Finestra soggiorno" }
+  - { where: 312, name: "Porta ingresso", closed: true }
+
+# WHO 7 — telecamere (immagine su /telecamera.php con --video-port)
+cameras:
+  - { where: 4000, name: "Ingresso" }
+  - { where: 4001, name: "Giardino" }
+
+# Eventi "fisici" generati da soli: at = primo invio, every = ripetizione (secondi)
+events:
+  - { at: 30, every: 120, frame: "*25*31#1*311##" }     # finestra: contatto ON
+  - { at: 60, every: 120, frame: "*25*32#1*311##" }     # finestra: contatto OFF
+  - { at: 90, every: 600, frame: "*5*8**##" }           # antifurto inserito
+  - { at: 120, every: 600, frame: "*5*15*#2##" }        # allarme intrusione zona 2
+  - { at: 180, every: 600, frame: "*5*9**##" }          # antifurto disinserito

@@ -21,6 +21,9 @@ python3 gateway_simulator.py --preset small
 # Impianto medio con password (uguale al gateway reale)
 python3 gateway_simulator.py --preset medium --password 54321
 
+# Impianto con tutte le funzioni (scenari, energia, audio, antifurto, telecamere…)
+python3 gateway_simulator.py --preset full --video-port 8080
+
 # Impianto custom
 python3 gateway_simulator.py --plant plants/mio_impianto.yaml --port 20000
 ```
@@ -34,6 +37,9 @@ Nella app Flutter: aggiungi un gateway con host `127.0.0.1` (o IP del Mac sulla 
 | `small`  | 5    | 2         | 1    | 1     |
 | `medium` | 20   | 8         | 5    | 3     |
 | `large`  | 80   | 20        | 15   | 8     |
+| `full`   | 8    | 5         | 3    | 1     |
+
+`full` ha pochi dispositivi per tipo, ma è l'unico che comprende tutte le [funzioni estese](#funzioni-estese).
 
 ## Impianto custom (YAML)
 
@@ -93,7 +99,7 @@ python3 gateway_simulator.py --preset medium \
 
 ## Protocollo implementato
 
-Il simulatore risponde ai frame usati dall'app. Solo le aree implementate:
+Comandi di base usati dall'app HomeAura (per gli altri vedi [Funzioni estese](#funzioni-estese)):
 
 ### WHO=1 — Luci e dimmer
 
@@ -132,11 +138,62 @@ La sessione `*99*1##` riceve in push tutti gli eventi di cambio stato e le varia
 - **Nessuna password**: il server risponde con ACK dopo il tipo sessione.
 - **Password OPEN** (`--password XXXXX`): il server manda un nonce `*#NONCE##`, il client calcola la risposta con l'algoritmo BTicino OPEN e la invia come `*#RISPOSTA##`.
 
+## Funzioni estese
+
+Implementate in `own_extended.py` seguendo i [PDF ufficiali Legrand](https://developer.legrand.com/Documentation/pdf-documentation/).
+Si attivano descrivendo i dispositivi nel file YAML: `plants/full.yaml` contiene un esempio commentato di ogni sezione.
+I comandi generali, di area e di gruppo per luci e automazioni funzionano con tutti gli impianti.
+
+| WHO | Funzione | Sezione YAML | Cosa è simulato |
+|-----|----------|--------------|-----------------|
+| 0   | Scenari F420 / IR 3456 | `scenario_modules` | attivazione, registrazione, cancellazione, blocco |
+| 1   | Luci | `lights` (`groups`) | generale/area/gruppo, temporizzate, lampeggio, dimmer a 100 livelli |
+| 2   | Automazioni | `automations` (`groups`, `travel_s`, `advanced`, `level`) | generale/area/gruppo, stop a fine corsa, posizione in % |
+| 4   | Termoregolazione | `thermos` (`offset`, `fan`), `documented_status` | centrale, zone via centrale, offset locale, fan coil, valvole, attuatori |
+| 5, 9 | Antifurto e ausiliari | `alarm` | lettura dello stato e allarmi sul monitor |
+| 7   | Telecamere | `cameras` | attivazione, regolazioni, JPEG su `/telecamera.php` con `--video-port` |
+| 13  | Dati gateway | `gateway` | ora, data, IP, MAC, modello, versioni, uptime |
+| 14  | Abilita/disabilita attuatori | – | ACK ed evento; il blocco non viene applicato |
+| 15, 25 | CEN e CEN PLUS | `cen` | pressioni virtuali, con azioni facoltative |
+| 17  | Scene MH200N / MH202 | `scenes` | avvio, arresto, abilitazione, stato |
+| 18  | Energia | `meters`, `load_actuators`, `stop_go` | potenza, totalizzatori, grafici orari/giornalieri, carichi, Stop&Go |
+| 22  | Diffusione sonora | `sources`, `speakers` | sorgenti, radio, volume, toni, bilanciamento, preset |
+| 25  | Contatti e IR | `contacts` | stato e variazioni |
+
+La sezione `events` genera eventi "fisici" a tempo, ad esempio una finestra che si apre o un allarme:
+
+```yaml
+events:
+  - { at: 30, every: 120, frame: "*25*31#1*311##" }   # dopo 30s, poi ogni 120s
+  - { at: 60, frame: "*5*15*#2##" }                   # una volta sola
+```
+
+### Limiti: cosa i PDF non documentano
+
+Questi frame ricevono NACK, perché il simulatore non inventa comportamenti:
+
+- **WHO 5**: comandi di inserimento/disinserimento. I PDF descrivono solo lettura dello stato ed eventi.
+- **WHO 16** (vecchia diffusione sonora): nessun PDF pubblicato. Vengono inviati solo gli eventi WHO 16 citati nel documento WHO 22.
+- **Umidità** (WHO 4): non compare nel documento.
+- **WHO 9**: comandi agli ausiliari; è documentata solo la lettura dello stato.
+
+Il testo RDS (WHO 22) è documentato ma non simulato: la richiesta riceve solo ACK.
+
+### Convenzioni scelte dal simulatore
+
+Dove i PDF sono ambigui o incompleti:
+
+- frequenza radio in centesimi di MHz (`8750` = 87,5 MHz);
+- le azioni CEN partono al rilascio dopo pressione breve, quelle CEN PLUS alla pressione breve;
+- la forzatura di un carico senza durata vale 2 ore;
+- `*1*17*WHERE##` dura 30 secondi, come nella tabella WHAT (il paragrafo dedicato dice 30 minuti);
+- le richieste di dimensione WHO 1 restituiscono il valore anche sulla sessione comandi, secondo la regola generale del protocollo;
+- i consumi sono inventati ma ripetibili: la stessa ora dà sempre lo stesso valore, e i totali coincidono con la somma dei grafici.
+
 ## Eseguire i test
 
 ```bash
-cd simulator
-python3.11 -m pytest tests/test_simulator.py -v
+python3.11 -m pytest tests -v
 ```
 
 I test coprono:
@@ -148,17 +205,22 @@ I test coprono:
 - Scenari di errore: NACK rate, latenza, silence per WHERE, disconnect_after
 - Caricamento dei tre preset (small, medium, large)
 - Sessioni comandi concorrenti
+- Funzioni estese (`tests/test_extended.py`)
 
 ## Struttura file
 
 ```
 simulator/
 ├── gateway_simulator.py       # server principale
+├── own_extended.py            # funzioni estese (scenari, energia, audio, antifurto…)
+├── assets/camera.jpg          # immagine delle telecamere simulate
 ├── plants/
 │   ├── small.yaml             # 5 luci, 2 tap, 1 zona, 1 sonda
 │   ├── medium.yaml            # 20 luci, 8 tap, 5 zone, 3 sonde
-│   └── large.yaml             # 80 luci, 20 tap, 15 zone, 8 sonde
+│   ├── large.yaml             # 80 luci, 20 tap, 15 zone, 8 sonde
+│   └── full.yaml              # tutte le funzioni estese
 ├── tests/
-│   └── test_simulator.py      # pytest
+│   ├── test_simulator.py      # pytest: funzioni di base
+│   └── test_extended.py       # pytest: funzioni estese
 └── README.md
 ```
