@@ -88,6 +88,17 @@ def test_light_general_area_group(ext):
     assert refused(ext, "*1*1*9##")
 
 
+@pytest.mark.parametrize("frame, who", [("*#1*0##", "1"), ("*#2*0##", "2")])
+def test_general_status_shows_lights_and_automations_on_monitor(ext, frame, who):
+    """Gateway reale: il client riceve il WHO chiesto, il monitor anche l'altro."""
+    replies, seen = ask(ext, frame), events(ext, frame)
+    assert {f.split("*")[1] for f in replies} == {who}
+    assert set(replies) < set(seen) and len(seen) == len(set(seen))
+    for plant_who, devices in (("1", ext.plant.lights), ("2", ext.plant.automations)):
+        assert [f.split("*")[3] for f in seen if f.startswith(f"*{plant_who}*")] == [
+            f"{w}##" for w in devices]
+
+
 def test_light_point_to_point_left_to_base(ext):
     assert ext.handle("*1*1*12##") is None
     assert ext.handle("*#1*12##") is None
@@ -292,6 +303,14 @@ def test_sound_speakers(ext):
     assert refused(ext, "*22*1#4#1*3#9#9##")
 
 
+def test_sound_status_lists_whole_system(ext):
+    """WHO 22 §3.3.1: con WHERE 5#2#sorgente un frame per ogni sorgente e diffusore."""
+    ev = events(ext, "*#22*5#2#1##")
+    assert len(ev) == len(ext.sources) + len(ext.speakers) > 2
+    assert "*#22*2#1*12*1*4##" in ev and any(f.startswith("*#22*3#1#1*12*") for f in ev)
+    assert refused(ext, "*#22*5#2#9##")
+
+
 def test_sound_tuner(ext):
     assert ask(ext, "*#22*5#2#1*11##") == ["*#22*5#2#1*11*1*8750*1##"]
     assert events(ext, "*22*9#*2#1##")[-1] == "*#22*2#1*6*2##"
@@ -322,6 +341,37 @@ def test_network_scene_reaches_monitor(sim_full):
     assert len(cmd.send_multi("*#1*0##")) == 8
     assert cmd.send("*#16*11##") == NACK            # WHO 16 non documentato
     assert cmd.send_multi("*#1*23*1##", timeout=0.3) == []   # dispositivo muto
+    mon.close()
+    cmd.close()
+
+
+@pytest.mark.parametrize("frame, expected", [
+    # osservati su un gateway reale
+    ("*#1*11##", ["*1*0*11##"]),
+    ("*#2*51##", ["*2*0*51##"]),
+    # PDF WHO 4 e ricerca dispositivi di BitDomo
+    ("*#4*1*14##", ["*#4*1*14*0210*1##"]),
+    ("*#4*#1##", None),
+])
+def test_status_reply_reaches_monitor_once(frame, expected):
+    sim = GatewaySimulator("127.0.0.1", free_port(), VirtualPlant(PLANTS_DIR / "full.yaml"),
+                           ErrorConfig(), None)
+    run_simulator_in_thread(sim)
+    mon, cmd = (OwnClient("127.0.0.1", sim.port) for _ in range(2))
+    mon.connect_mon()
+    cmd.connect_cmd()
+
+    def seen():
+        """Frame arrivati al monitor fino a un comando usato come segnale di fine."""
+        assert cmd.send("*1*1*12##") == ACK
+        frames = list(iter(mon.recv_event, "*1*1*12##"))
+        return [f for f in frames if not re.match(r"\*#4\*\d+\*0\*", f)]  # temperature spontanee
+
+    replies = [f for f in cmd.send_multi(frame) if f != ACK]
+    assert replies and (expected is None or replies == expected)
+    assert seen() == replies                            # né doppioni né ACK
+    assert cmd.send("*#1*99##") == NACK
+    assert seen() == []                                 # i rifiuti restano a chi chiede
     mon.close()
     cmd.close()
 

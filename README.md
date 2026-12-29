@@ -133,6 +133,16 @@ Comandi di base usati dall'app HomeAura (per gli altri vedi [Funzioni estese](#f
 
 La sessione `*99*1##` riceve in push tutti gli eventi di cambio stato e le variazioni di temperatura delle sonde (ogni ~5s).
 
+Riceve anche una copia di ogni risposta di stato data alle sessioni comandi, senza ACK/NACK. Le app che cercano i dispositivi, come BitDomo, ascoltano proprio queste. Da dove viene questo comportamento:
+
+| Richiesta | Sul monitor | Fonte |
+|---|---|---|
+| `*#1*WHERE##`, `*#2*WHERE##` | la stessa risposta | gateway reale, PDF WHO 1 e 2 |
+| `*#1*0##`, `*#2*0##` | luci **e** automazioni, qualunque dei due WHO sia stato chiesto | gateway reale; non è nei PDF |
+| `*#4*...##` | la stessa risposta | PDF WHO 4, ricerca di BitDomo |
+| `*#22*5#2#N##` | un frame per ogni sorgente e per ogni diffusore | PDF WHO 22 §3.3.1 |
+| altre letture | la stessa risposta | regola estesa per analogia, provata con BitDomo |
+
 ### Autenticazione
 
 - **Nessuna password**: il server risponde con ACK dopo il tipo sessione.
@@ -174,10 +184,19 @@ Questi frame ricevono NACK, perché il simulatore non inventa comportamenti:
 
 - **WHO 5**: comandi di inserimento/disinserimento. I PDF descrivono solo lettura dello stato ed eventi.
 - **WHO 16** (vecchia diffusione sonora): nessun PDF pubblicato. Vengono inviati solo gli eventi WHO 16 citati nel documento WHO 22.
-- **Umidità** (WHO 4): non compare nel documento.
+- **Umidità** (WHO 4): non compare nel documento. BitDomo la chiede con `*#4*ZONA*60##`, ma non sappiamo cosa risponda un gateway.
 - **WHO 9**: comandi agli ausiliari; è documentata solo la lettura dello stato.
 
 Il testo RDS (WHO 22) è documentato ma non simulato: la richiesta riceve solo ACK.
+
+### Differenze note rispetto al gateway reale
+
+Letture fatte il 29 dicembre 2026 su un gateway con luci e automazioni (modello `12`, firmware 3.0.14). Il simulatore non le riproduce:
+
+- `*#1*0##` e `*#2*0##` impiegano circa 1,2 s; per avvicinarsi si può usare `--latency-ms`;
+- `*#4*#0##`, in un impianto senza centrale termica, non ha avuto risposta entro 8 s; il simulatore risponde NACK;
+- `*#17*0##` e `*#17*1##`...`*#17*5##` hanno avuto NACK. Il simulatore fa lo stesso solo se l'impianto non ha `scenes`: la causa sul gateway reale non è accertata;
+- `*#1*0*3##` (luci accese) è stato provato solo a luci spente: resta da verificare se con luci accese arrivi anche sul monitor, come fa il simulatore.
 
 ### Convenzioni scelte dal simulatore
 
@@ -202,6 +221,7 @@ I test coprono:
 - Stato completo termostato (multi-frame)
 - Cambio modalità e setpoint
 - Propagazione eventi su sessioni monitor multiple
+- Copia sul monitor delle risposte di stato
 - Scenari di errore: NACK rate, latenza, silence per WHERE, disconnect_after
 - Caricamento dei tre preset (small, medium, large)
 - Sessioni comandi concorrenti

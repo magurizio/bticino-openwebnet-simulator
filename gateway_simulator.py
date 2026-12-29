@@ -260,11 +260,15 @@ class Session:
         peer = writer.get_extra_info("peername")
         self._peer = f"{peer[0]}:{peer[1]}" if peer else "?"
         self._start_time = time.monotonic()
+        self._replies = []      # frame inviati per la richiesta in corso
+        self._events = []       # frame già inviati ai monitor per la stessa richiesta
 
     # ── I/O ──────────────────────────────────────────────────────────────────
 
     def _send(self, frame: str):
         log.debug("→ [%s] %s", self._peer, frame)
+        if not self.is_monitor:
+            self._replies.append(frame)
         self.writer.write(frame.encode())
 
     async def _recv_frame(self) -> Optional[str]:
@@ -428,7 +432,14 @@ class Session:
                 self._send(malformed)
                 continue
 
+            self._replies, self._events = [], []
             await self._handle_command(frame)
+            self._mirror_replies()
+
+    def _mirror_replies(self):
+        """Ripete sui monitor le risposte di stato, come fa un gateway reale."""
+        self._broadcast_frames([f for f in self._replies
+                                if f not in (ACK, NACK) and f not in self._events])
 
     async def _handle_command(self, frame: str):
         import re
@@ -650,6 +661,7 @@ class Session:
     # ── Broadcast ─────────────────────────────────────────────────────────────
 
     def _broadcast_frames(self, frames: list):
+        self._events.extend(frames)
         broadcast(self.monitor_sessions, frames)
 
     async def _broadcast_event(self, who: int, what: int, where: int):

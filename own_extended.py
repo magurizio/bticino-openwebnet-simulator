@@ -501,6 +501,16 @@ class ExtendedPlant:
             events += e
         return ok(events=prefix + events)
 
+    def _general_state(self) -> list:
+        """Monitor dopo `*#1*0##` o `*#2*0##`: luci e automazioni insieme.
+
+        Non è nei PDF: osservato su un gateway reale (modello 12, firmware 3.0.14).
+        """
+        autos = self.plant.automations.values()
+        return ([f"*1*{x.state}*{x.where}##" for x in self.plant.lights.values()]
+                + [self._advanced_state(a) for a in autos if a.advanced]
+                + [f"*2*{a.state}*{a.where}##" for a in autos])
+
     def _query_1(self, where, args):
         targets = self._targets(self.plant.lights, where)
         if not args:
@@ -511,7 +521,8 @@ class ExtendedPlant:
                 return ok([f"*1*{self._blink[light.where]}*{light.where}##"])
             if not targets:
                 return nack()
-            return ok([f"*1*{x.state}*{x.where}##" for x in targets])
+            return ok([f"*1*{x.state}*{x.where}##" for x in targets],
+                      self._general_state() if where == "0" else ())
         if targets is None:
             light = self.plant.lights.get(int(where)) if where.isdigit() else None
             targets = [light] if light else []
@@ -620,6 +631,8 @@ class ExtendedPlant:
             return nack()
         if not args:
             events = [f"*2*{a.state}*{a.where}##" for a in targets]
+            if where == "0":
+                return ok(events, self._general_state())
             return ok(events, [self._advanced_state(a) for a in targets if a.advanced] + events)
         if args == ["10"] and all(a.advanced for a in targets):
             out = [self._advanced_state(a) for a in targets]
@@ -1314,6 +1327,8 @@ class ExtendedPlant:
         if not sources and not speakers:
             return nack()
         if not args:                                        # §3.3: ACK + eventi
+            if re.fullmatch(r"5#2#\d+", where):             # §3.3.1: tutto l'impianto audio
+                sources, speakers = self.sources.values(), self.speakers.values()
             return ok(events=[f"*#22*2#{s.id}*12*{s.state}*4##" for s in sources]
                       + [f"*#22*{x.where}*12*{x.state}*4##" for x in speakers])
         dim, vals = args[0], args[1:]
