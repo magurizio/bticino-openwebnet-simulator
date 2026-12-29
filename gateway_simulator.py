@@ -12,12 +12,12 @@ Uso rapido:
 import argparse
 import asyncio
 import hashlib
-import hmac as hmac_lib
 import json
 import logging
 import math
 import os
 import random
+import secrets
 import sys
 import time
 import yaml
@@ -164,23 +164,48 @@ def decode_temp(s: str) -> Optional[float]:
     except ValueError:
         return None
 
-# ── Auth HMAC-SHA (gateway firmware recente) ─────────────────────────────────
+# ── Auth HMAC (Hmac.pdf Legrand) ─────────────────────────────────────────────
+#
+# Nonostante il nome non è un HMAC RFC 2104: è l'hash semplice delle stringhe
+# concatenate. Nei frame ogni cifra esadecimale viaggia come due cifre decimali
+# (0xff → 1515), nel calcolo si usa invece il testo esadecimale minuscolo.
 
-def own_calc_hmac(password: str, ra: str, rb: str, algo: str) -> str:
-    """Calcola HMAC-SHA1 o HMAC-SHA256 identico all'app Flutter.
-
-    key  = password in UTF-8
-    msg  = Ra + Rb in UTF-8 (le due stringhe hex concatenate)
-    """
-    key = password.encode()
-    msg = (ra + rb).encode()
-    digest = hmac_lib.new(key, msg, algo).hexdigest()
-    return digest
+HMAC_CLIENT_ID = "736F70653E"  # A
+HMAC_SERVER_ID = "636F70653E"  # B
 
 
-def _random_hex32() -> str:
-    """Genera un nonce hex di 32 caratteri (128 bit)."""
-    return "".join(f"{random.randint(0, 255):02x}" for _ in range(16))
+def hex_to_digits(text: str) -> str:
+    return "".join(f"{int(c, 16):02d}" for c in text)
+
+
+def digits_to_hex(digits: str) -> str:
+    """Inverso di hex_to_digits; ValueError se il testo non è valido."""
+    if len(digits) % 2:
+        raise ValueError("numero dispari di cifre")
+    values = [int(digits[i:i + 2]) for i in range(0, len(digits), 2)]
+    if any(v > 15 for v in values):
+        raise ValueError("cifra esadecimale fuori intervallo")
+    return "".join(f"{v:x}" for v in values)
+
+
+def _own_hash(text: str, algo: str) -> str:
+    return hashlib.new(algo, text.encode()).hexdigest()
+
+
+def own_hmac_client(password: str, ra: str, rb: str, algo: str) -> str:
+    """Risposta del client: HMAC(Ra, Rb, A, B, Kab), in esadecimale."""
+    kab = _own_hash(password, algo)
+    return _own_hash(ra + rb + HMAC_CLIENT_ID + HMAC_SERVER_ID + kab, algo)
+
+
+def own_hmac_server(password: str, ra: str, rb: str, algo: str) -> str:
+    """Conferma del server: HMAC(Ra, Rb, Kab), in esadecimale."""
+    return _own_hash(ra + rb + _own_hash(password, algo), algo)
+
+
+def hmac_nonce(algo: str) -> str:
+    """Numero casuale lungo quanto l'hash: 160 bit per sha1, 256 per sha256."""
+    return secrets.token_hex(hashlib.new(algo).digest_size)
 
 
 # ── Auth OPEN (algoritmo proprietario BTicino) ────────────────────────────────
@@ -363,25 +388,33 @@ class Session:
     async def _handshake_hmac(self, hash_type: int):
         import re
         algo = "sha1" if hash_type == 1 else "sha256"
-        # 1. Annuncia metodo
+        # 1. Annuncia il metodo; il client accetta con ACK o rifiuta con NACK
         self._send(f"*98*{hash_type}##")
-        # 2. Invia i due nonce Ra e Rb
-        ra, rb = _random_hex32(), _random_hex32()
-        self._send(f"*#{ra}*{rb}##")
-        # 3. Leggi risposta client
+        resp = await self._recv_frame()
+        if resp != ACK:
+            raise ValueError(f"Metodo {algo} non accettato dal client: {resp}")
+        # 2. Invia Ra
+        ra = hmac_nonce(algo)
+        self._send(f"*#{hex_to_digits(ra)}##")
+        # 3. Il client risponde con il proprio Rb e l'hash
         resp = await self._recv_frame()
         if resp is None:
-            raise ConnectionResetError(f"timeout auth HMAC-SHA{algo}")
-        m = re.match(r"^\*#([0-9a-fA-F]+)##$", resp.strip())
-        if not m:
+            raise ConnectionResetError(f"timeout auth HMAC {algo}")
+        m = re.match(r"^\*#(\d+)\*(\d+)##$", resp)
+        try:
+            rb, received = (digits_to_hex(g) for g in m.groups()) if m else ("", "")
+        except ValueError:
+            rb = received = ""
+        if len(rb) != len(ra) or received != own_hmac_client(self.password, ra, rb, algo):
             self._send(NACK)
-            raise ValueError(f"Risposta auth HMAC malformata: {resp}")
-        expected = own_calc_hmac(self.password, ra, rb, algo)
-        if m.group(1).lower() != expected.lower():
-            self._send(NACK)
-            raise ValueError(f"Password errata (HMAC-SHA{algo})")
-        log.debug("[%s] Auth HMAC-SHA%s OK", self._peer, algo.upper())
-        self._send(ACK)
+            raise ValueError(f"Password errata o risposta malformata (HMAC {algo})")
+        # 4. Conferma la propria identità; il client chiude lo scambio con ACK
+        confirm = own_hmac_server(self.password, ra, rb, algo)
+        self._send(f"*#{hex_to_digits(confirm)}##")
+        resp = await self._recv_frame()
+        if resp != ACK:
+            raise ValueError(f"Conferma HMAC rifiutata dal client: {resp}")
+        log.debug("[%s] Auth HMAC %s OK", self._peer, algo)
 
     # ── Loop monitor ──────────────────────────────────────────────────────────
 
@@ -391,13 +424,8 @@ class Session:
             await asyncio.sleep(self.error_cfg.disconnect_after_s)
             log.info("[%s] Disconnessione forzata (disconnect_after_s)", self._peer)
             return
-        # Attendi EOF del client o timeout lungo
-        try:
-            while True:
-                chunk = await asyncio.wait_for(self.reader.read(64), timeout=300)
-                if not chunk:
-                    break
-        except asyncio.TimeoutError:
+        # Resta aperta finché non chiude il client: nessuna fonte indica un limite
+        while await self.reader.read(64):
             pass
 
     # ── Loop comandi ──────────────────────────────────────────────────────────

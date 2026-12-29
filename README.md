@@ -148,12 +148,19 @@ Accendendo una luce dall'interruttore a muro, il gateway reale manda `*1*1000#1*
 
 ### Durata delle sessioni
 
-La sessione comandi si chiude dopo 30 s senza richieste, come misurato sul gateway reale; la sessione monitor resta aperta (sul gateway reale lo era ancora dopo 100 s).
+La sessione comandi si chiude dopo 30 s senza richieste, come misurato sul gateway reale; la sessione monitor resta aperta finché non la chiude il client (sul gateway reale lo era ancora dopo 100 s). I PDF Legrand non indicano nessun tempo.
 
 ### Autenticazione
 
 - **Nessuna password**: il server risponde con ACK dopo il tipo sessione.
 - **Password OPEN** (`--password XXXXX`): il server manda un nonce `*#NONCE##`, il client calcola la risposta con l'algoritmo BTicino OPEN e la invia come `*#RISPOSTA##`.
+- **Password HMAC** (`--password XXXXX --auth-method hmac-sha1` oppure `hmac-sha256`), secondo il [PDF Legrand](https://developer.legrand.com/uploads/2019/12/Hmac.pdf) e i client openwebnet4j e OWNd; mai provata su un gateway HMAC reale:
+  1. il server annuncia il metodo con `*98*1##` (sha1) o `*98*2##` (sha256), il client accetta con ACK;
+  2. il server manda `*#Ra##`;
+  3. il client risponde `*#Rb*HMAC(Ra,Rb,A,B,Kab)##`;
+  4. il server conferma con `*#HMAC(Ra,Rb,Kab)##`, il client chiude con ACK.
+
+  Con password errata il simulatore manda NACK e chiude. Il blocco di 60 secondi dopo 3 tentativi falliti, previsto dal PDF, non è simulato.
 
 ## Funzioni estese
 
@@ -222,7 +229,7 @@ python3.11 -m pytest tests -v
 ```
 
 I test coprono:
-- Handshake senza e con password
+- Handshake senza password, con password OPEN e HMAC
 - Comandi e lettura stato per luci, dimmer, tapparelle
 - Stato completo termostato (multi-frame)
 - Cambio modalità e setpoint

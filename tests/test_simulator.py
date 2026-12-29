@@ -11,7 +11,6 @@ Requisiti: pytest, pyyaml
 
 import asyncio
 import hashlib
-import hmac as hmac_lib
 import os
 import random
 import re
@@ -28,7 +27,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from gateway_simulator import (
     GatewaySimulator, VirtualPlant, ErrorConfig,
-    own_calc_passwd, own_calc_hmac, _random_hex32,
+    own_calc_passwd, own_hmac_client, own_hmac_server,
+    hex_to_digits, digits_to_hex, hmac_nonce,
     encode_temp, decode_temp,
 )
 
@@ -79,14 +79,16 @@ class OwnClient:
         if m_hmac:
             hash_type = int(m_hmac.group(1))
             algo = "sha1" if hash_type == 1 else "sha256"
-            challenge = self._recv_frame()
-            m_ch = re.match(r"^\*#([0-9a-fA-F]+)\*([0-9a-fA-F]+)##$", challenge)
-            assert m_ch, f"Challenge HMAC malformata: {challenge!r}"
-            ra, rb = m_ch.group(1), m_ch.group(2)
-            response = own_calc_hmac(self.password, ra, rb, algo)
-            self._send(f"*#{response}##")
-            ack = self._recv_frame()
-            assert ack == ACK, f"Password errata (HMAC-SHA{algo}), ricevuto: {ack!r}"
+            self._send(ACK)
+            m_ra = re.match(r"^\*#(\d+)##$", self._recv_frame())
+            assert m_ra, "Ra mancante"
+            ra, rb = digits_to_hex(m_ra.group(1)), hmac_nonce(algo)
+            response = own_hmac_client(self.password, ra, rb, algo)
+            self._send(f"*#{hex_to_digits(rb)}*{hex_to_digits(response)}##")
+            confirm = self._recv_frame()
+            expected = hex_to_digits(own_hmac_server(self.password, ra, rb, algo))
+            assert confirm == f"*#{expected}##", f"HMAC {algo} rifiutato: {confirm!r}"
+            self._send(ACK)
             return
 
         # OPEN: *#<nonce>##
@@ -336,19 +338,37 @@ class TestHmacAuth:
         cmd.close()
         mon.close()
 
-    def test_own_calc_hmac_sha1(self):
-        result = own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha1")
-        assert len(result) == 40  # SHA1 hex = 40 chars
-        assert result == own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha1")
+    # Valori calcolati con la libreria indipendente OWNd 2.1.2
+    @pytest.mark.parametrize("algo, size, client, server", [
+        ("sha1", 20, "5b7ddcb5fcb528dfaeb2609fb7a01dd5a46805da",
+         "570ef22611281faab7fcdd605630c0f8aaf576be"),
+        ("sha256", 32, "4baaf2af0a157de82fe551a5a2acc623891363d2092155d1797e8520d9f77d1c",
+         "9e65eaa396477dbd9589d4f0ff421fb5d82a1bc7cee855f4a8b3c836adead230"),
+    ])
+    def test_hmac_reference_values(self, algo, size, client, server):
+        ra = bytes(range(size)).hex()
+        rb = bytes(255 - i for i in range(size)).hex()
+        assert own_hmac_client("Casa2026x", ra, rb, algo) == client
+        assert own_hmac_server("Casa2026x", ra, rb, algo) == server
+        assert len(hmac_nonce(algo)) == size * 2
 
-    def test_own_calc_hmac_sha256(self):
-        result = own_calc_hmac("54321", "aabbccdd" * 4, "11223344" * 4, "sha256")
-        assert len(result) == 64  # SHA256 hex = 64 chars
+    def test_digit_conversion(self):
+        """Esempi del PDF Legrand."""
+        assert hex_to_digits("ff0a01") == "151500100001"
+        assert digits_to_hex("101500000101100111150203") == "af0011a1bf23"
+        for bad in ("123", "1600"):
+            with pytest.raises(ValueError):
+                digits_to_hex(bad)
 
-    def test_hmac_different_nonces_different_results(self):
-        r1 = own_calc_hmac("54321", _random_hex32(), _random_hex32(), "sha1")
-        r2 = own_calc_hmac("54321", _random_hex32(), _random_hex32(), "sha1")
-        assert r1 != r2  # nonce diversi → risposte diverse
+    def test_hmac_client_refuses_method(self, sim_hmac_sha256):
+        """Se il client rifiuta il metodo con NACK il gateway chiude."""
+        with socket.create_connection(("127.0.0.1", sim_hmac_sha256.port), timeout=5) as s:
+            s.sendall(b"*99*0##")
+            data = b""
+            while b"*98*2##" not in data:
+                data += s.recv(256)
+            s.sendall(NACK.encode())
+            assert s.recv(256) == b""
 
 
 # ── Test WHO=1: luci ──────────────────────────────────────────────────────────
