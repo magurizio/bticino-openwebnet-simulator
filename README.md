@@ -139,9 +139,16 @@ Riceve anche una copia di ogni risposta di stato data alle sessioni comandi, sen
 |---|---|---|
 | `*#1*WHERE##`, `*#2*WHERE##` | la stessa risposta | gateway reale, PDF WHO 1 e 2 |
 | `*#1*0##`, `*#2*0##` | luci **e** automazioni, qualunque dei due WHO sia stato chiesto | gateway reale; non è nei PDF |
+| `*#1*0*3##` (luci accese) | la stessa risposta, solo le luci accese | gateway reale; il PDF WHO 1 non lo riporta |
 | `*#4*...##` | la stessa risposta | PDF WHO 4, ricerca di BitDomo |
 | `*#22*5#2#N##` | un frame per ogni sorgente e per ogni diffusore | PDF WHO 22 §3.3.1 |
 | altre letture | la stessa risposta | regola estesa per analogia, provata con BitDomo |
+
+Accendendo una luce dall'interruttore a muro, il gateway reale manda `*1*1000#1*WHERE##` e subito dopo `*1*1*WHERE##`. Per simularlo basta inviare `*1*1000#1*WHERE##` da una sessione comandi.
+
+### Durata delle sessioni
+
+La sessione comandi si chiude dopo 30 s senza richieste, come misurato sul gateway reale; la sessione monitor resta aperta (sul gateway reale lo era ancora dopo 100 s).
 
 ### Autenticazione
 
@@ -196,7 +203,6 @@ Letture fatte il 29 dicembre 2026 su un gateway con luci e automazioni (modello 
 - `*#1*0##` e `*#2*0##` impiegano circa 1,2 s; per avvicinarsi si può usare `--latency-ms`;
 - `*#4*#0##`, in un impianto senza centrale termica, non ha avuto risposta entro 8 s; il simulatore risponde NACK;
 - `*#17*0##` e `*#17*1##`...`*#17*5##` hanno avuto NACK. Il simulatore fa lo stesso solo se l'impianto non ha `scenes`: la causa sul gateway reale non è accertata;
-- `*#1*0*3##` (luci accese) è stato provato solo a luci spente: resta da verificare se con luci accese arrivi anche sul monitor, come fa il simulatore.
 
 ### Convenzioni scelte dal simulatore
 
